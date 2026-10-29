@@ -1,8 +1,32 @@
 import { ExifData, FocalLengthMode, FrameConfig } from '../types';
 import { detectBrandId, loadLogoImage } from './logoManager';
 import { drawDeepFrostedBackground } from './blurEngine';
-import { isNikonCamera, loadNikonModelLogoImage } from './nikonTypography';
+import { hasModelMark, loadModelMark, modelMarkText } from './modelMarks';
 import { getStoredLang } from '../i18n';
+
+/**
+ * Size the render surface for a frame. Assigning canvas.width/height always
+ * reallocates the backing store (and clears all 2D state), which is wasted
+ * work when the next frame has the same dimensions — e.g. every slider drag.
+ * Reset the state a template could have left behind explicitly instead.
+ */
+function prepareCanvas(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+) {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.clearRect(0, 0, width, height);
+}
 
 function formatFocalLength(exif: ExifData, mode: FocalLengthMode): string {
   const physical = exif.focal_length;
@@ -174,6 +198,17 @@ function drawTrackedText(
 }
 
 /**
+ * Film-roll exposure label: text that already mentions EXP is kept verbatim
+ * (anywhere in the string — the default '24 · EXP 36' carries its own EXP),
+ * anything else gets the prefix. Empty input passes through as empty.
+ */
+function formatFilmExp(raw: string): string {
+  const text = (raw || '').trim();
+  if (!text) return '';
+  return /\bexp\b/i.test(text) ? text : `EXP ${text}`;
+}
+
+/**
  * Canvas fillText never triggers webfont loading (only DOM usage does), and
  * the UI chrome uses system fonts — so without an explicit load the embedded
  * Noto/Brass faces are never fetched and font switching silently falls back.
@@ -183,22 +218,41 @@ const loadedFonts = new Set<string>();
 
 /** Families shipped as webfonts; anything else (e.g. installed system fonts)
  *  resolves natively in canvas and needs no loading. */
-const EMBEDDED_FONTS = ['Noto Sans SC', 'Noto Serif SC', 'Brass Mono'];
+const EMBEDDED_FONTS = ['Noto Sans SC', 'Noto Serif SC', 'Brass Mono', 'DSEG7 Classic'];
 
 async function ensureFontsLoaded(config: FrameConfig): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return;
   const family = config.fontFamily || 'Noto Sans SC';
-  if (!EMBEDDED_FONTS.includes(family)) return;
-  const weights = new Set<number>([config.fontWeight || 500, config.secondaryFontWeight || 400]);
+  const embedded = EMBEDDED_FONTS.includes(family);
+  const viewfinder = config.template === 'viewfinder';
+  if (!embedded && !viewfinder) return;
+
+  const families: string[] = [];
+  if (embedded) families.push(family);
+  if (viewfinder) families.push('DSEG7 Classic');
+
+  const weights = new Set<number>([config.fontWeight || 500, config.secondaryFontWeight || 400, 700]);
+  const pending: Array<{ fam: string; weight: number }> = [];
+  for (const fam of families) {
+    for (const weight of weights) {
+      if (!loadedFonts.has(`${fam}|${weight}`)) pending.push({ fam, weight });
+    }
+  }
+  // Steady state after the first render: nothing left to load, skip the
+  // microtask/rejected-promise churn entirely.
+  if (pending.length === 0) return;
+
   await Promise.all(
-    [...weights].map(async (weight) => {
-      const key = `${family}|${weight}`;
-      if (loadedFonts.has(key)) return;
+    pending.map(async ({ fam, weight }) => {
+      const key = `${fam}|${weight}`;
       try {
         // Race a timeout: a stuck font fetch must never block rendering —
         // the canvas falls back to system fonts until the face arrives.
         await Promise.race([
-          document.fonts.load(`${weight} 32px "${family}"`, '预览Preview 0123'),
+          Promise.all([
+            document.fonts.load(`italic ${weight} 32px "${fam}"`, '2o25- 12-o6 F/4.o 1/3os 12omm iso 2oo 预览Preview 0123'),
+            document.fonts.load(`${weight} 32px "${fam}"`, '2o25- 12-o6 F/4.o 1/3os 12omm iso 2oo 预览Preview 0123'),
+          ]),
           new Promise((res) => setTimeout(res, 3000)),
         ]);
         loadedFonts.add(key);
@@ -217,13 +271,17 @@ export async function renderPhotoFrame(
 ): Promise<HTMLCanvasElement> {
   await ensureFontsLoaded(config);
   const canvas = targetCanvas || document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  // No willReadFrequently here: it pins the whole render surface to a
+  // software-backed canvas, CPU-rasterizing every draw. Pixel readbacks go
+  // through tiny dedicated probe canvases instead.
+  const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not get canvas 2D context');
 
   const imgW = image.naturalWidth || image.width;
   const imgH = image.naturalHeight || image.height;
 
-  // Determine theme and colors
+  // Determine theme and colors: the frosted blur bakes a dark tint over the
+  // blurred photo, so it takes the dark chrome (light text, light logos).
   const isFrosted = config.backgroundType === 'frosted_blur';
   const isCustomDark = config.backgroundType === 'custom' && isColorDark(config.customBackgroundColor);
   const isDark = config.backgroundType === 'dark' || isFrosted || isCustomDark;
@@ -240,24 +298,30 @@ export async function renderPhotoFrame(
   if ((effectiveTemplate as string) === 'floating_frame') effectiveTemplate = 'museum_matte';
   else if ((effectiveTemplate as string) === 'contact_sheet') effectiveTemplate = 'film_roll';
   else if ((effectiveTemplate as string) === 'recipe_card') effectiveTemplate = 'street_split';
+  else if ((effectiveTemplate as string) === 'split_footer') effectiveTemplate = 'bottom_bar';
+  else if ((effectiveTemplate as string) === 'center_footer') effectiveTemplate = 'bottom_bar';
+  else if ((effectiveTemplate as string) === 'spec_strip') effectiveTemplate = 'bottom_bar';
+  else if ((effectiveTemplate as string) === 'card') effectiveTemplate = 'bottom_bar';
 
-  // Cinematic and film_roll paint their own fixed dark chrome regardless of the
+  // Cinematic, film_roll, and viewfinder paint their own fixed dark chrome regardless of the
   // background setting — the light (dark-background) logo variant must be used.
-  const darkChrome = isDark || effectiveTemplate === 'cinematic' || effectiveTemplate === 'film_roll';
+  const darkChrome = isDark || effectiveTemplate === 'cinematic' || effectiveTemplate === 'film_roll' || effectiveTemplate === 'viewfinder';
   const logoLightImg = config.showLogo ? await loadLogoImage(brandId, true, config.customLogoDataUrl) : null;
   const logoDarkImg = config.showLogo ? await loadLogoImage(brandId, false, config.customLogoDataUrl) : null;
   const logoImg = isMinimalBadge ? null : (darkChrome ? logoLightImg : logoDarkImg);
 
-  // Determine Nikon Model Logo (if camera is Nikon and model display is enabled)
-  const isNikon = isNikonCamera(exif.make, exif.model) || brandId === 'nikon';
-  const nikonModelLightImg = (config.showModel && isNikon) ? await loadNikonModelLogoImage(exif.model, exif.make, true) : null;
-  const nikonModelDarkImg = (config.showModel && isNikon) ? await loadNikonModelLogoImage(exif.model, exif.make, false) : null;
-  const nikonModelImg = isMinimalBadge ? null : (darkChrome ? nikonModelLightImg : nikonModelDarkImg);
+  // Model mark: the official model badge of the brand, when a provider can
+  // build one. Keeping both variants lets the minimal badge pick by luminance.
+  const wantsModelMark = config.showModel && hasModelMark(brandId, exif.make, exif.model);
+  const modelMarkLightImg = wantsModelMark ? await loadModelMark(brandId, exif.make, exif.model, true) : null;
+  const modelMarkDarkImg = wantsModelMark ? await loadModelMark(brandId, exif.make, exif.model, false) : null;
+  const modelMarkImg = isMinimalBadge ? null : (darkChrome ? modelMarkLightImg : modelMarkDarkImg);
 
-  // Build text strings
+  // Build text strings. The typeset fallback is normalised once, here, so every
+  // frame prints the same model string instead of each template re-casing it.
   const modelText = config.showModel
-    ? (exif.model || exif.make || '')
-    : (config.showMake ? (exif.make || '') : '');
+    ? modelMarkText(exif.make, exif.model, !!logoImg)
+    : (config.showMake ? modelMarkText(exif.make, undefined, false) : '');
 
   const lensText = config.showLens && exif.lens_model ? exif.lens_model : '';
 
@@ -273,7 +337,9 @@ export async function renderPhotoFrame(
   const paramsText = paramParts.join('  ');
 
   const dateText = config.showDate && exif.datetime ? exif.datetime : '';
-  const noteText = config.showCustomNote && config.customNote ? config.customNote : '';
+  // Custom signature/note follows the same "empty hides it" convention as the
+  // other free-text fields (film sim, cine meta, ...): typing text shows it.
+  const noteText = config.customNote ? config.customNote : '';
 
   switch (effectiveTemplate) {
     case 'bottom_bar':
@@ -294,7 +360,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'border':
@@ -314,7 +380,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'center_brand':
@@ -334,7 +400,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'cinematic':
@@ -351,7 +417,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'film_roll':
@@ -369,7 +435,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'polaroid':
@@ -389,7 +455,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'medium_format':
@@ -408,7 +474,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'museum_matte':
@@ -429,7 +495,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'street_split':
@@ -450,7 +516,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'slide_mount':
@@ -468,7 +534,7 @@ export async function renderPhotoFrame(
         dateText,
         noteText,
         logoImg,
-        nikonModelImg
+        modelMarkImg
       );
       break;
     case 'minimal_badge':
@@ -486,8 +552,25 @@ export async function renderPhotoFrame(
         noteText,
         logoLightImg,
         logoDarkImg,
-        nikonModelLightImg,
-        nikonModelDarkImg
+        modelMarkLightImg,
+        modelMarkDarkImg
+      );
+      break;
+    case 'viewfinder':
+      renderViewfinderFrame(
+        canvas,
+        ctx,
+        image,
+        imgW,
+        imgH,
+        config,
+        exif,
+        modelText,
+        lensText,
+        dateText,
+        noteText,
+        logoImg,
+        modelMarkImg
       );
       break;
   }
@@ -496,7 +579,7 @@ export async function renderPhotoFrame(
 }
 
 // -----------------------------------------------------------------------------
-// 1. Template: Classic Bottom Bar (经典底栏 / 支持可调深度毛玻璃相框)
+// 1. Template: Classic Bottom Bar (经典底栏 / 支持可调深度液态玻璃相框)
 // -----------------------------------------------------------------------------
 function renderBottomBar(
   canvas: HTMLCanvasElement,
@@ -515,7 +598,7 @@ function renderBottomBar(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg: HTMLImageElement | null
+  modelMarkImg: HTMLImageElement | null
 ) {
   const padX = Math.round(imgW * (config.paddingPercent / 100));
   // Portrait: uniform mat (padding slider widens all four photo margins
@@ -531,8 +614,7 @@ function renderBottomBar(
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padTop + barHeight;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   // Background
   if (isFrosted) {
@@ -551,8 +633,7 @@ function renderBottomBar(
   // Draw Photo
   const photoX = padX;
   const photoY = padTop;
-  const shadowBlur = isFrosted ? Math.max(config.shadowRadius, 30) : config.shadowRadius;
-  const shadowOpacity = isFrosted ? Math.max(config.shadowOpacity, 0.4) : config.shadowOpacity;
+  const shadow = photoShadowFor(config, isFrosted);
 
   drawPhotoWithOptionalShadow(
     ctx,
@@ -562,8 +643,9 @@ function renderBottomBar(
     imgW,
     imgH,
     config.borderRadius,
-    shadowBlur,
-    shadowOpacity
+    shadow.blur,
+    shadow.opacity,
+    shadow.offsetX
   );
 
   // Bottom Bar Content Area
@@ -597,23 +679,23 @@ function renderBottomBar(
   ctx.textBaseline = 'middle';
 
   const hasLens = !!lensText;
-  const hasModel = !!modelText || !!nikonModelImg;
+  const hasModel = !!modelText || !!modelMarkImg;
   const stackGap = Math.round(subFontSize * 0.5);
 
-  if (nikonModelImg) {
+  if (modelMarkImg) {
     const modelLogoH = Math.round(barHeight * (hasLens ? 0.30 : 0.36));
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
 
     if (hasLens) {
       const stackH = modelLogoH + stackGap + subFontSize;
       const stackTop = midY - stackH / 2;
-      ctx.drawImage(nikonModelImg, leftX, stackTop, modelLogoW, modelLogoH);
+      ctx.drawImage(modelMarkImg, leftX, stackTop, modelLogoW, modelLogoH);
 
       ctx.font = `${subWeight} ${subFontSize}px ${fontFam}`;
       ctx.fillStyle = subTextColor;
       ctx.fillText(lensText, leftX, stackTop + modelLogoH + stackGap + subFontSize / 2);
     } else {
-      ctx.drawImage(nikonModelImg, leftX, midY - modelLogoH / 2, modelLogoW, modelLogoH);
+      ctx.drawImage(modelMarkImg, leftX, midY - modelLogoH / 2, modelLogoW, modelLogoH);
     }
   } else if (hasModel && hasLens) {
     const stackH = mainFontSize + stackGap + subFontSize;
@@ -683,11 +765,12 @@ function renderBottomBar(
 
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 }
 
 // -----------------------------------------------------------------------------
-// 2. Template: Gallery Border (画廊全包相框 / 支持可调深度毛玻璃相框)
+// 2. Template: Gallery Border (画廊全包相框 / 支持可调深度液态玻璃相框)
 // -----------------------------------------------------------------------------
 function renderBorderFrame(
   canvas: HTMLCanvasElement,
@@ -705,7 +788,7 @@ function renderBorderFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg: HTMLImageElement | null
+  modelMarkImg: HTMLImageElement | null
 ) {
   const pad = Math.round(Math.min(imgW, imgH) * (config.paddingPercent / 100));
   const subMetaParts = [noteText, dateText].filter(Boolean);
@@ -723,8 +806,7 @@ function renderBorderFrame(
   const canvasW = imgW + pad * 2;
   const canvasH = imgH + pad * 2 + bottomExtra;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   // Background
   if (isFrosted) {
@@ -741,8 +823,7 @@ function renderBorderFrame(
   }
 
   // Draw Photo with shadow
-  const shadowBlur = isFrosted ? Math.max(config.shadowRadius, 35) : config.shadowRadius;
-  const shadowOpacity = isFrosted ? Math.max(config.shadowOpacity, 0.45) : config.shadowOpacity;
+  const shadow = photoShadowFor(config, isFrosted);
 
   drawPhotoWithOptionalShadow(
     ctx,
@@ -752,8 +833,9 @@ function renderBorderFrame(
     imgW,
     imgH,
     config.borderRadius,
-    shadowBlur,
-    shadowOpacity
+    shadow.blur,
+    shadow.opacity,
+    shadow.offsetX
   );
 
   // Centered Caption at Bottom
@@ -766,13 +848,14 @@ function renderBorderFrame(
   const mainWeight = config.fontWeight || 500;
   const subWeight = config.secondaryFontWeight || 400;
 
+  // If frosted blur, apply text drop shadow for pristine legibility
   if (isFrosted) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
     ctx.shadowBlur = 8;
     ctx.shadowOffsetY = 2;
   }
 
-  const remainingParts = [nikonModelImg ? '' : modelText, lensText, paramsText].filter(Boolean);
+  const remainingParts = [modelMarkImg ? '' : modelText, lensText, paramsText].filter(Boolean);
   const remainingText = remainingParts.join('  •  ');
   const hasSubLine = !!subMetaLine;
   const mainY =
@@ -783,15 +866,16 @@ function renderBorderFrame(
   const spacing = Math.round(14 * fontScale);
   const textWidth = remainingText ? ctx.measureText(remainingText).width : 0;
 
-  const logoH = Math.round(fontSize * 1.25);
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const logoH = Math.round(fontSize * 1.25 * logoScale);
   const logoW = logoImg ? Math.round((logoImg.width / logoImg.height) * logoH) : 0;
 
-  const modelLogoH = Math.round(fontSize * 1.15);
-  const modelLogoW = nikonModelImg ? Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH) : 0;
+  const modelLogoH = Math.round(fontSize * 1.15 * logoScale);
+  const modelLogoW = modelMarkImg ? Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH) : 0;
 
   let totalWidth = 0;
   if (logoImg) totalWidth += logoW;
-  if (nikonModelImg) totalWidth += (totalWidth > 0 ? spacing : 0) + modelLogoW;
+  if (modelMarkImg) totalWidth += (totalWidth > 0 ? spacing : 0) + modelLogoW;
   if (remainingText) totalWidth += (totalWidth > 0 ? spacing : 0) + textWidth;
 
   let curX = (canvasW - totalWidth) / 2;
@@ -801,8 +885,8 @@ function renderBorderFrame(
     curX += logoW + spacing;
   }
 
-  if (nikonModelImg) {
-    ctx.drawImage(nikonModelImg, curX, mainY - modelLogoH / 2, modelLogoW, modelLogoH);
+  if (modelMarkImg) {
+    ctx.drawImage(modelMarkImg, curX, mainY - modelLogoH / 2, modelLogoW, modelLogoH);
     curX += modelLogoW + (remainingText ? spacing : 0);
   }
 
@@ -822,6 +906,7 @@ function renderBorderFrame(
 
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 }
 
@@ -844,21 +929,22 @@ function renderPolaroid(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg: HTMLImageElement | null
+  modelMarkImg: HTMLImageElement | null
 ) {
   const pad = Math.round(imgW * 0.06);
   // Portrait photos: keep the classic chin proportion of a physical instant
   // film frame (~16% of the width), otherwise the bottom area grows with imgH.
   const vRef = verticalReferenceHeight(imgW, imgH, 2 / 3);
-  const bottomExtra = Math.round(vRef * 0.24);
+  // SX-70 / 600 integral film: ~4.5mm sides over a 79mm image, and a ~24mm
+  // chin — the print's signature, so the chin is a third of the image taller.
+  const bottomExtra = Math.round(vRef * 0.28);
 
   const canvasW = imgW + pad * 2;
   const canvasH = imgH + pad + bottomExtra;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
-  const isDarkBg = isFrosted || config.backgroundType === 'dark';
+  const isDarkBg = config.backgroundType === 'dark' || isFrosted;
 
   if (isFrosted) {
     drawDeepFrostedBackground(ctx, img, canvasW, canvasH, config.blurIntensity);
@@ -876,10 +962,9 @@ function renderPolaroid(
     ctx.strokeRect(0, 0, canvasW, canvasH);
   }
 
-  const shadowBlur = isFrosted ? 35 : 0;
-  const shadowOpacity = isFrosted ? 0.35 : 0;
+  const shadow = photoShadowFor(config, isFrosted, true);
 
-  drawPhotoWithOptionalShadow(ctx, img, pad, pad, imgW, imgH, config.borderRadius, shadowBlur, shadowOpacity);
+  drawPhotoWithOptionalShadow(ctx, img, pad, pad, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
 
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const fontSize = Math.max(Math.round(20 * fontScale), 15);
@@ -898,6 +983,7 @@ function renderPolaroid(
   const leftX = pad + Math.round(pad * 0.4);
   const rightX = canvasW - pad - Math.round(pad * 0.4);
 
+  // If frosted blur, apply text drop shadow for pristine legibility
   if (isFrosted) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
     ctx.shadowBlur = 8;
@@ -916,12 +1002,12 @@ function renderPolaroid(
 
   const entries: { h: number; draw: (cy: number) => void }[] = [];
 
-  if (nikonModelImg) {
+  if (modelMarkImg) {
     const modelLogoH = Math.round(fontSize * 1.3);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
     entries.push({
       h: modelLogoH,
-      draw: (cy) => ctx.drawImage(nikonModelImg, leftX, cy - modelLogoH / 2, modelLogoW, modelLogoH),
+      draw: (cy) => ctx.drawImage(modelMarkImg, leftX, cy - modelLogoH / 2, modelLogoW, modelLogoH),
     });
   } else if (modelText) {
     entries.push({
@@ -964,8 +1050,9 @@ function renderPolaroid(
   }
 
   // Right Content: Logo + Vintage Date Stamp
+  const logoScale = config.logoSizeScale ?? 1.0;
   if (logoImg && dateText) {
-    const logoH = Math.round(fontSize * 1.25);
+    const logoH = Math.round(fontSize * 1.25 * logoScale);
     const logoW = Math.round((logoImg.width / logoImg.height) * logoH);
     ctx.drawImage(logoImg, rightX - logoW, midY - logoH * 1.05, logoW, logoH);
 
@@ -974,7 +1061,7 @@ function renderPolaroid(
     ctx.fillStyle = isDarkBg ? '#fdba74' : '#c2410c';
     ctx.fillText(dateText, rightX, midY + subFontSize * 0.85);
   } else if (logoImg) {
-    const logoH = Math.round(fontSize * 1.5);
+    const logoH = Math.round(fontSize * 1.5 * logoScale);
     const logoW = Math.round((logoImg.width / logoImg.height) * logoH);
     ctx.drawImage(logoImg, rightX - logoW, midY - logoH / 2, logoW, logoH);
   } else if (dateText) {
@@ -986,6 +1073,7 @@ function renderPolaroid(
 
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 }
 
@@ -1005,11 +1093,10 @@ function renderMinimalBadge(
   noteText: string,
   logoLightImg: HTMLImageElement | null,
   logoDarkImg: HTMLImageElement | null,
-  nikonModelLightImg: HTMLImageElement | null,
-  nikonModelDarkImg: HTMLImageElement | null
+  modelMarkLightImg: HTMLImageElement | null,
+  modelMarkDarkImg: HTMLImageElement | null
 ) {
-  canvas.width = imgW;
-  canvas.height = imgH;
+  prepareCanvas(canvas, ctx, imgW, imgH);
 
   ctx.drawImage(img, 0, 0, imgW, imgH);
 
@@ -1021,22 +1108,39 @@ function renderMinimalBadge(
   // Sample the bottom-right corner and pick a glass style that keeps contrast
   let useLightBadge = false;
   try {
-    const sampleW = Math.max(1, Math.round(imgW * 0.35));
-    const sampleH = Math.max(1, Math.round(imgH * 0.18));
-    const sample = ctx.getImageData(imgW - sampleW, imgH - sampleH, sampleW, sampleH).data;
-    let sum = 0;
-    let count = 0;
-    for (let i = 0; i < sample.length; i += 4) {
-      sum += 0.2126 * sample[i] + 0.7152 * sample[i + 1] + 0.0722 * sample[i + 2];
-      count++;
+    // Downsample the corner into a tiny probe canvas: reading back 35%×18% of
+    // the render surface cost ~0.5 MP of getImageData per render. The answer
+    // only depends on the photo, so it is memoised per image and slider drags
+    // stop paying for the readback entirely.
+    let lum = badgeLuminanceCache.get(img);
+    if (lum === undefined) {
+      lum = 0;
+      const probe = document.createElement('canvas');
+      probe.width = 48;
+      probe.height = 24;
+      const pctx = probe.getContext('2d', { willReadFrequently: true });
+      if (pctx) {
+        const sampleW = Math.max(1, Math.round(imgW * 0.35));
+        const sampleH = Math.max(1, Math.round(imgH * 0.18));
+        pctx.drawImage(img, imgW - sampleW, imgH - sampleH, sampleW, sampleH, 0, 0, 48, 24);
+        const sample = pctx.getImageData(0, 0, 48, 24).data;
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < sample.length; i += 4) {
+          sum += 0.2126 * sample[i] + 0.7152 * sample[i + 1] + 0.0722 * sample[i + 2];
+          count++;
+        }
+        lum = sum / count;
+      }
+      badgeLuminanceCache.set(img, lum);
     }
-    useLightBadge = (sum / count) < 128;
+    useLightBadge = lum < 128;
   } catch {
     useLightBadge = false;
   }
 
   const logoImg = useLightBadge ? logoDarkImg : logoLightImg;
-  const modelImg = useLightBadge ? nikonModelDarkImg : nikonModelLightImg;
+  const modelImg = useLightBadge ? modelMarkDarkImg : modelMarkLightImg;
 
   const extraParts = [noteText, dateText].filter(Boolean).join('  ');
   const summary = [modelImg ? '' : modelText, paramsText, extraParts].filter(Boolean).join('  |  ');
@@ -1046,9 +1150,10 @@ function renderMinimalBadge(
 
   ctx.font = mainWeight + ' ' + fontSize + 'px ' + fontFam;
   const textW = summary ? ctx.measureText(summary).width : 0;
-  const logoH = Math.round(fontSize * 1.1);
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const logoH = Math.round(fontSize * 1.1 * logoScale);
   const logoW = logoImg ? Math.round((logoImg.width / logoImg.height) * logoH) : 0;
-  const modelLogoH = Math.round(fontSize * 1.05);
+  const modelLogoH = Math.round(fontSize * 1.05 * logoScale);
   const modelLogoW = modelImg ? Math.round((modelImg.width / modelImg.height) * modelLogoH) : 0;
   const pad = Math.round(fontSize * 0.8);
   const spacing = Math.round(pad * 0.6);
@@ -1086,6 +1191,7 @@ function renderMinimalBadge(
   ctx.stroke();
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
   let curX = badgeX + pad;
@@ -1143,6 +1249,141 @@ function drawSignatureNote(
   }
 }
 
+interface PhotoShadow {
+  blur: number;
+  opacity: number;
+  offsetX: number;
+}
+
+/**
+ * Shadow the photo casts on the active background material.
+ *
+ * The frosted blur carries a strong centered drop shadow (the old deep-frosted
+ * look, no X offset). Other translucent/light backgrounds float the photo with
+ * a wide, soft shadow angled to the lower right, as if lit from the upper left.
+ * flatWhenOpaque covers templates (polaroid) that only lift the photo off the
+ * glass, never off solid paper.
+ */
+function photoShadowFor(config: FrameConfig, isFrosted: boolean, flatWhenOpaque = false): PhotoShadow {
+  if (isFrosted) {
+    return {
+      blur: Math.max(config.shadowRadius, 34),
+      opacity: Math.max(config.shadowOpacity, 0.4),
+      offsetX: 0,
+    };
+  }
+  return flatWhenOpaque
+    ? { blur: 0, opacity: 0, offsetX: 0 }
+    : { blur: config.shadowRadius, opacity: config.shadowOpacity, offsetX: 0 };
+}
+
+/**
+ * A photo shadow is a Gaussian-blurred silhouette; ctx.shadowBlur re-runs that
+ * blur on every draw. Baking the silhouette once per (size, radius, blur,
+ * opacity, offset) turns every later frame into a single drawImage.
+ *
+ * The bake runs at most SHADOW_BAKE_MAX_EDGE wide and is scaled back up at
+ * draw time: a soft shadow carries no high-frequency detail, so a half-res (or
+ * lower) bake is visually identical while cutting the blur and fill cost by
+ * 4x+, and it keeps full-res exports from allocating tens of MB per entry.
+ *
+ * radius == 0 shadows whatever alpha the photo itself has. An opaque photo's
+ * silhouette is its rect, so it bakes into a flat fill; a transparent PNG falls
+ * back to the live ctx.shadowBlur path, where the alpha is exact — baking the
+ * image into the shadow canvas would composite the photo's translucent pixels
+ * twice and darken its edges.
+ */
+const shadowCache = new Map<string, { canvas: HTMLCanvasElement; pad: number; scale: number }>();
+const SHADOW_CACHE_MAX = 8;
+const SHADOW_BAKE_MAX_EDGE = 1024;
+
+// Per-photo probes (corner luminance for the glass badge, 16x16 palette for
+// street_split, opacity for the photo shadow). Keyed by image identity so a
+// slider drag reuses them instead of forcing a GPU readback every frame.
+const badgeLuminanceCache = new WeakMap<HTMLImageElement, number>();
+const paletteCache = new WeakMap<HTMLImageElement, string[]>();
+const opaqueImageCache = new WeakMap<HTMLImageElement, boolean>();
+
+/** True when every sampled pixel is fully opaque (a JPEG, or a flattened PNG). */
+function isOpaqueImage(img: HTMLImageElement): boolean {
+  const cached = opaqueImageCache.get(img);
+  if (cached !== undefined) return cached;
+
+  let opaque = false;
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 64;
+    probe.height = 64;
+    const pctx = probe.getContext('2d', { willReadFrequently: true });
+    if (pctx) {
+      pctx.drawImage(img, 0, 0, 64, 64);
+      const data = pctx.getImageData(0, 0, 64, 64).data;
+      opaque = true;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] < 250) {
+          opaque = false;
+          break;
+        }
+      }
+    }
+  } catch {
+    opaque = false;
+  }
+  opaqueImageCache.set(img, opaque);
+  return opaque;
+}
+
+function getBakedPhotoShadow(
+  img: HTMLImageElement,
+  w: number,
+  h: number,
+  radius: number,
+  shadowBlur: number,
+  shadowOpacity: number,
+  shadowOffsetX: number
+): { canvas: HTMLCanvasElement; pad: number; scale: number } | null {
+  if (radius === 0 && !isOpaqueImage(img)) return null;
+
+  const scale = Math.min(1, SHADOW_BAKE_MAX_EDGE / Math.max(w, h));
+  const bw = Math.max(1, Math.round(w * scale));
+  const bh = Math.max(1, Math.round(h * scale));
+  const blur = shadowBlur * scale;
+  const offsetX = shadowOffsetX * scale;
+  const offsetY = Math.round(shadowBlur * 0.38) * scale;
+  const pad = Math.ceil(blur * 1.5 + offsetY + 4);
+  const bakeRadius = Math.max(0, radius * scale);
+
+  // The silhouette is a rounded rect in every baked case, so the key is pure
+  // geometry (all values in bake pixels).
+  const key = `${bw}x${bh}|${bakeRadius.toFixed(2)}|${blur.toFixed(2)}|${offsetX.toFixed(2)}|${offsetY.toFixed(
+    2
+  )}|${shadowOpacity}`;
+  const hit = shadowCache.get(key);
+  if (hit) return hit;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = bw + pad * 2;
+  canvas.height = bh + pad * 2;
+  const sctx = canvas.getContext('2d');
+  if (!sctx) return null;
+
+  sctx.shadowColor = `rgba(0, 0, 0, ${shadowOpacity})`;
+  sctx.shadowBlur = blur;
+  sctx.shadowOffsetX = offsetX;
+  sctx.shadowOffsetY = offsetY;
+  sctx.fillStyle = '#000000';
+  roundRect(sctx, pad, pad, bw, bh, bakeRadius);
+  sctx.fill();
+
+  const entry = { canvas, pad, scale };
+  shadowCache.set(key, entry);
+  if (shadowCache.size > SHADOW_CACHE_MAX) {
+    const oldest = shadowCache.keys().next().value;
+    if (oldest !== undefined) shadowCache.delete(oldest);
+  }
+  return entry;
+}
+
 function drawPhotoWithOptionalShadow(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -1152,13 +1393,29 @@ function drawPhotoWithOptionalShadow(
   h: number,
   radius: number,
   shadowBlur: number,
-  shadowOpacity: number
+  shadowOpacity: number,
+  shadowOffsetX = 0
 ) {
   ctx.save();
 
   if (shadowBlur > 0 && shadowOpacity > 0) {
+    const baked = getBakedPhotoShadow(img, w, h, radius, shadowBlur, shadowOpacity, shadowOffsetX);
+    if (baked) {
+      const inv = 1 / baked.scale;
+      const bleed = baked.pad * inv;
+      ctx.drawImage(baked.canvas, x - bleed, y - bleed, w + bleed * 2, h + bleed * 2);
+      if (radius > 0) {
+        roundRect(ctx, x, y, w, h, radius);
+        ctx.clip();
+      }
+      ctx.drawImage(img, x, y, w, h);
+      ctx.restore();
+      return;
+    }
+
     ctx.shadowColor = `rgba(0, 0, 0, ${shadowOpacity})`;
     ctx.shadowBlur = shadowBlur;
+    ctx.shadowOffsetX = shadowOffsetX;
     ctx.shadowOffsetY = Math.round(shadowBlur * 0.38);
   }
 
@@ -1216,19 +1473,20 @@ function renderCenterBrandFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
   const pad = Math.round(Math.min(imgW, imgH) * (config.paddingPercent / 100));
   const isPortrait = imgH > imgW;
+  // The plaque carries a mark, a title, a rule and two data lines, so the band
+  // needs a little more room than a one-line caption would.
   const bottomExtra = isPortrait
-    ? Math.round(imgW * 0.16 * (config.bottomBarHeightPercent / 10))
-    : Math.round(imgH * 0.14 * (config.bottomBarHeightPercent / 10));
+    ? Math.round(imgW * 0.20 * (config.bottomBarHeightPercent / 10))
+    : Math.round(imgH * 0.175 * (config.bottomBarHeightPercent / 10));
 
   const canvasW = imgW + pad * 2;
   const canvasH = imgH + pad * 2 + bottomExtra;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   const isDark = config.backgroundType === 'dark' || isFrosted;
 
@@ -1273,22 +1531,14 @@ function renderCenterBrandFrame(
     ctx.restore();
   }
 
-  // 2b. Hairline frame near the mat edge — finishes the mounted-print look (only on solid mat paper)
-  if (!isFrosted) {
-    const frameInset = Math.max(Math.round(Math.min(canvasW, canvasH) * 0.018), 10);
-    ctx.save();
-    ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(frameInset + 0.5, frameInset + 0.5, canvasW - frameInset * 2, canvasH - frameInset * 2);
-    ctx.restore();
-  }
-
   // 3. Draw Photo with optional shadow
-  const shadowBlur = isFrosted ? Math.max(config.shadowRadius, 35) : config.shadowRadius;
-  const shadowOpacity = isFrosted ? Math.max(config.shadowOpacity, 0.45) : config.shadowOpacity;
-  drawPhotoWithOptionalShadow(ctx, img, pad, pad, imgW, imgH, config.borderRadius, shadowBlur, shadowOpacity);
+  const shadow = photoShadowFor(config, isFrosted);
+  drawPhotoWithOptionalShadow(ctx, img, pad, pad, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
 
-  // 4. Centered Exhibition Plaque Typography
+  // 4. Centred exhibition label. A gallery label reads top-down — mark, title,
+  //    rule, then the supporting data — so the stack is measured line by line
+  //    (the old height bookkeeping dropped a line and drifted off centre) and
+  //    spaced by group instead of one uniform gap.
   const bottomAreaY = pad + imgH;
   const captionH = pad + bottomExtra;
   const fontScale = (imgW / 1200) * config.fontSizeScale;
@@ -1296,131 +1546,175 @@ function renderCenterBrandFrame(
   const mainWeight = config.fontWeight || 600;
   const subWeight = config.secondaryFontWeight || 400;
 
-  const titleFontSize = Math.max(Math.round(20 * fontScale), 15);
+  const titleFontSize = Math.max(Math.round(21 * fontScale), 15);
   const subFontSize = Math.max(Math.round(13.5 * fontScale), 11.5);
-  const microFontSize = Math.max(Math.round(11 * fontScale), 9.5);
-  const textMaxW = Math.round(canvasW - pad * 1.5);
+  const microFontSize = Math.max(Math.round(10.5 * fontScale), 9.5);
+  const textMaxW = Math.round(canvasW - pad * 1.6);
 
+  // If frosted blur, apply text drop shadow for pristine legibility
   if (isFrosted) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
     ctx.shadowBlur = 8;
     ctx.shadowOffsetY = 2;
   }
 
-  const centerLogo = logoImg;
-  const logoH = centerLogo ? Math.min(Math.round(captionH * 0.24), Math.round(38 * fontScale)) : 0;
-  const logoW = centerLogo ? Math.round((centerLogo.width / centerLogo.height) * logoH) : 0;
-
-  // Build hierarchical text lines
   const filmLabel = config.filmSimulation ? `[${config.filmSimulation}]` : '';
   const titleText = [modelText, filmLabel].filter(Boolean).join('  ');
-  const subParts = [lensText, paramsText].filter(Boolean);
-  const subText = subParts.join('   ·   ');
-  const microParts = [dateText, noteText].filter(Boolean);
-  const microText = microParts.join('   ·   ');
+  const subText = [lensText, paramsText].filter(Boolean).join('   ·   ');
+  const microText = [dateText, noteText].filter(Boolean).join('   ·   ');
 
-  // Rule + diamond ornament anchors the plaque when no logo is shown
-  const useOrnament = !centerLogo && (!!titleText || !!noteText || !!nikonModelImg);
-  const ornamentH = Math.max(Math.round(titleFontSize * 0.8), 12);
+  const hasModelLogo = !!modelMarkImg;
+  const displayTitle = hasModelLogo ? '' : (titleText || noteText);
+  const centerLogo = logoImg;
+  // A brand wordmark and the official model glyph are two logos: stacked they
+  // read as a double badge, so they share one lockup row with a hairline
+  // between. A wordmark above a typeset title is fine and stays stacked.
+  const markLockup = !!centerLogo && hasModelLogo;
 
-  // Compute total content block height for vertical centering
-  const lineGap = Math.round(8 * fontScale);
-  const hasModelLogo = !!nikonModelImg;
-  const modelLogoH = hasModelLogo ? Math.round(titleFontSize * 1.25) : 0;
-  const displayTitle = hasModelLogo ? '' : (titleText || (!titleText && noteText ? noteText : ''));
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const markH = centerLogo
+    ? Math.round((markLockup
+      ? Math.min(Math.round(captionH * 0.26), Math.round(34 * fontScale))
+      : Math.min(Math.round(captionH * 0.30), Math.round(42 * fontScale))) * logoScale)
+    : 0;
+  const logoW = centerLogo ? Math.round((centerLogo.width / centerLogo.height) * markH) : 0;
+  const glyphH = hasModelLogo ? (markLockup ? Math.max(Math.round(markH * 1.04), 11) : Math.round(titleFontSize * 1.3)) : 0;
+  const glyphW = hasModelLogo && modelMarkImg ? Math.round((modelMarkImg.width / modelMarkImg.height) * glyphH) : 0;
+  const dividerGap = Math.max(Math.round(markH * 0.42), 6);
+  const markRowH = markLockup ? Math.max(markH, glyphH) : (centerLogo ? markH : glyphH);
+  const ruleH = Math.max(Math.round(titleFontSize * 0.9), 14);
 
-  let totalContentH = 0;
-  if (centerLogo) totalContentH += logoH + lineGap + Math.round(2 * fontScale);
-  else if (useOrnament) totalContentH += ornamentH + lineGap;
-  if (hasModelLogo) totalContentH += modelLogoH + lineGap;
-  else if (displayTitle) totalContentH += titleFontSize + lineGap;
-  if (subText) totalContentH += subFontSize + (microText ? lineGap : 0);
-  if (microText && (titleText || hasModelLogo)) totalContentH += microFontSize;
+  const titleGap = Math.round(titleFontSize * 0.55);
+  const metaGap = Math.round(titleFontSize * 0.85);
 
+  const markGap = displayTitle ? titleGap * 1.6 : metaGap;
+  const stack: Array<{ h: number; gap: number }> = [];
+  if (centerLogo || hasModelLogo) stack.push({ h: markRowH, gap: markGap });
+  if (displayTitle) stack.push({ h: titleFontSize, gap: titleGap * 1.5 });
+  stack.push({ h: ruleH, gap: subText ? metaGap : 0 });
+  if (subText) stack.push({ h: subFontSize, gap: microText ? titleGap : 0 });
+  if (microText) stack.push({ h: microFontSize, gap: 0 });
+
+  // Squeeze the gaps (never the type) if a large font or a short band would
+  // otherwise overflow the plaque.
+  const sumHeights = stack.reduce((sum, line) => sum + line.h, 0);
+  const sumGaps = stack.reduce((sum, line) => sum + line.gap, 0);
+  const budget = captionH * 0.88;
+  const gapScale = sumHeights + sumGaps > budget ? Math.max(0.35, (budget - sumHeights) / Math.max(1, sumGaps)) : 1;
+  const gap = (value: number) => value * gapScale;
+
+  const totalContentH = sumHeights + sumGaps * gapScale;
   const shiftY = contentVerticalShift(config.contentVerticalOffset || 0, Math.max(0, captionH * 0.25));
   let curY = bottomAreaY + (captionH - totalContentH) / 2 + shiftY;
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  // Draw Logo with subtle flanking accent rules
-  if (centerLogo) {
-    const logoX = (canvasW - logoW) / 2;
-    ctx.drawImage(centerLogo, logoX, curY, logoW, logoH);
-
-    // Subtle horizontal accent rules flanking the logo
-    const ruleW = Math.round(imgW * 0.06);
-    const ruleY = Math.round(curY + logoH / 2);
-    const ruleGap = Math.round(16 * fontScale);
+  // The mark this frame is named after, given room to read as the hero
+  if (markLockup && centerLogo && modelMarkImg) {
+    // Wordmark and model glyph on one line, as a camera badge reads
+    const rowW = logoW + dividerGap * 2 + 1 + glyphW;
+    const rowX = (canvasW - rowW) / 2;
+    const mid = curY + markRowH / 2;
+    ctx.drawImage(centerLogo, rowX, mid - markH / 2, logoW, markH);
     ctx.save();
-    ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.12)';
+    ctx.strokeStyle = isDark
+      ? 'rgba(255, 255, 255, 0.24)'
+      : isFrosted
+        ? 'rgba(0, 0, 0, 0.32)'
+        : 'rgba(0, 0, 0, 0.20)';
     ctx.lineWidth = 1;
+    const dividerX = Math.round(rowX + logoW + dividerGap) + 0.5;
     ctx.beginPath();
-    ctx.moveTo(logoX - ruleGap - ruleW, ruleY);
-    ctx.lineTo(logoX - ruleGap, ruleY);
-    ctx.moveTo(logoX + logoW + ruleGap, ruleY);
-    ctx.lineTo(logoX + logoW + ruleGap + ruleW, ruleY);
+    ctx.moveTo(dividerX, mid - markH * 0.42);
+    ctx.lineTo(dividerX, mid + markH * 0.42);
     ctx.stroke();
     ctx.restore();
-
-    curY += logoH + lineGap + Math.round(2 * fontScale);
-  } else if (useOrnament) {
-    const midY = Math.round(curY + ornamentH / 2);
-    const ruleW = Math.round(imgW * 0.06);
-    const ruleGap = Math.round(14 * fontScale);
-    const diamond = Math.max(Math.round(titleFontSize * 0.22), 3);
-    ctx.save();
-    ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.25)' : 'rgba(0, 0, 0, 0.18)';
-    ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(canvasW / 2 - ruleGap - ruleW, midY);
-    ctx.lineTo(canvasW / 2 - ruleGap, midY);
-    ctx.moveTo(canvasW / 2 + ruleGap, midY);
-    ctx.lineTo(canvasW / 2 + ruleGap + ruleW, midY);
-    ctx.stroke();
-    ctx.translate(canvasW / 2, midY);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillRect(-diamond / 2, -diamond / 2, diamond, diamond);
-    ctx.restore();
-
-    curY += ornamentH + lineGap;
+    ctx.drawImage(modelMarkImg, rowX + logoW + dividerGap * 2 + 1, mid - glyphH / 2, glyphW, glyphH);
+    curY += markRowH + gap(markGap);
+  } else if (centerLogo) {
+    ctx.drawImage(centerLogo, (canvasW - logoW) / 2, curY, logoW, markH);
+    curY += markRowH + gap(markGap);
+  } else if (hasModelLogo && modelMarkImg) {
+    ctx.drawImage(modelMarkImg, (canvasW - glyphW) / 2, curY, glyphW, glyphH);
+    curY += markRowH + gap(markGap);
   }
 
-  // Draw Primary Title (Nikon Model Glyph or text)
-  if (hasModelLogo && nikonModelImg) {
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
-    ctx.drawImage(nikonModelImg, (canvasW - modelLogoW) / 2, curY, modelLogoW, modelLogoH);
-    curY += modelLogoH + lineGap;
-  } else if (displayTitle) {
+  // Title: the camera, tracked like a printed label
+  if (displayTitle) {
     ctx.font = `${mainWeight} ${titleFontSize}px ${fontFam}`;
     ctx.fillStyle = textColor;
-    const tracking = titleFontSize * 0.08;
+    const tracking = titleFontSize * 0.06;
     if (measureTrackedText(ctx, displayTitle, tracking) <= textMaxW) {
       drawTrackedText(ctx, displayTitle, canvasW / 2, curY, tracking, 'center');
     } else {
       drawFittedText(ctx, displayTitle, canvasW / 2, curY, textMaxW, 'center');
     }
-    curY += titleFontSize + lineGap;
+    curY += titleFontSize + gap(titleGap * 1.5);
   }
 
-  // Draw Subtitle (Lens & Exposure)
+  // One hairline splits the title from the data; with no mark to anchor the
+  // label a small diamond rides the line instead of flanking rules either side.
+  {
+    const ruleW = Math.min(Math.round(imgW * 0.26), Math.round(textMaxW * 0.6));
+    const midY = Math.round(curY + ruleH / 2) + 0.5;
+    const diamond = Math.max(Math.round(titleFontSize * 0.16), 3);
+    const ruleInk = isDark
+      ? 'rgba(255, 255, 255, 0.22)'
+      : isFrosted
+        ? 'rgba(0, 0, 0, 0.34)'
+        : 'rgba(0, 0, 0, 0.20)';
+    ctx.save();
+    ctx.strokeStyle = ruleInk;
+    ctx.fillStyle = ruleInk;
+    ctx.lineWidth = 1;
+    if (centerLogo) {
+      ctx.beginPath();
+      ctx.moveTo(canvasW / 2 - ruleW / 2, midY);
+      ctx.lineTo(canvasW / 2 + ruleW / 2, midY);
+      ctx.stroke();
+    } else {
+      const notch = diamond * 2;
+      ctx.beginPath();
+      ctx.moveTo(canvasW / 2 - ruleW / 2, midY);
+      ctx.lineTo(canvasW / 2 - notch, midY);
+      ctx.moveTo(canvasW / 2 + notch, midY);
+      ctx.lineTo(canvasW / 2 + ruleW / 2, midY);
+      ctx.stroke();
+      ctx.translate(canvasW / 2, midY);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-diamond / 2, -diamond / 2, diamond, diamond);
+    }
+    ctx.restore();
+    curY += ruleH + gap(subText ? metaGap : 0);
+  }
+
+  // Supporting data: technique line, then the tracked date/credit line
   if (subText) {
     ctx.font = `${subWeight} ${subFontSize}px ${fontFam}`;
     ctx.fillStyle = subTextColor;
     drawFittedText(ctx, subText, canvasW / 2, curY, textMaxW, 'center');
-    curY += subFontSize + lineGap;
+    curY += subFontSize + gap(microText ? titleGap : 0);
   }
 
-  // Draw Micro-line (Date & Note)
-  if (microText && titleText) {
+  if (microText) {
     ctx.font = `${subWeight} ${microFontSize}px ${fontFam}`;
-    ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(0, 0, 0, 0.42)';
-    drawFittedText(ctx, microText, canvasW / 2, curY, textMaxW, 'center');
+    ctx.fillStyle = isDark
+      ? 'rgba(255, 255, 255, 0.50)'
+      : isFrosted
+        ? '#171e2c'
+        : 'rgba(0, 0, 0, 0.45)';
+    const tracking = microFontSize * 0.14;
+    if (measureTrackedText(ctx, microText, tracking) <= textMaxW) {
+      drawTrackedText(ctx, microText, canvasW / 2, curY, tracking, 'center');
+    } else {
+      drawFittedText(ctx, microText, canvasW / 2, curY, textMaxW, 'center');
+    }
   }
 
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 }
 
@@ -1465,7 +1759,7 @@ function renderCinematicFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
   // Cinema letterbox flush with photo: height is proportional to image height,
   // creating classic widescreen letterboxing without ballooning the photo into a square!
@@ -1477,8 +1771,7 @@ function renderCinematicFrame(
   );
   const canvasH = imgH + letterboxH * 2;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   // Solid deep cinematic obsidian black
   ctx.fillStyle = '#08080a';
@@ -1637,7 +1930,7 @@ function renderCinematicFrame(
   // ---------------------------------------------------------------------------
   // Movie Subtitle (电影对白字幕: 电影黄带投影)
   // ---------------------------------------------------------------------------
-  if (config.showCustomNote && noteText) {
+  if (noteText) {
     ctx.save();
     const subFontSize = Math.max(Math.round(18 * fontScale), 14);
     ctx.font = `500 ${subFontSize}px 'Noto Sans SC', sans-serif`;
@@ -1663,7 +1956,8 @@ function renderCinematicFrame(
   ctx.textBaseline = 'middle';
 
   const brandLogo = logoImg;
-  const logoH = brandLogo ? Math.round(mainFontSize * 1.3) : 0;
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const logoH = brandLogo ? Math.round(mainFontSize * 1.3 * logoScale) : 0;
   const logoW = brandLogo ? Math.round((brandLogo.width / brandLogo.height) * logoH) : 0;
   const logoGap = Math.round(12 * fontScale);
 
@@ -1676,10 +1970,10 @@ function renderCinematicFrame(
   const rightText = paramsText;
   const bottomRightW = rightText ? measureFittedText(ctx, rightText, Math.round(canvasW * 0.46)) : 0;
 
-  if (nikonModelImg) {
-    const modelLogoH = Math.round(mainFontSize * 1.15);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
-    ctx.drawImage(nikonModelImg, leftCursor, bottomY - modelLogoH / 2, modelLogoW, modelLogoH);
+  if (modelMarkImg) {
+    const modelLogoH = Math.round(mainFontSize * 1.15 * logoScale);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
+    ctx.drawImage(modelMarkImg, leftCursor, bottomY - modelLogoH / 2, modelLogoW, modelLogoH);
     leftCursor += modelLogoW + (lensText ? logoGap : 0);
     if (lensText) {
       const leftAvail = Math.max(0, canvasW - leftCursor - padX - (bottomRightW ? bottomRightW + minGap : 0));
@@ -1738,6 +2032,32 @@ function renderCinematicFrame(
   }
 }
 
+/**
+ * The base a stock is developed onto, plus the ink that carries on it: a C-41
+ * colour negative keeps its orange mask, B&W lands on graphite grey and E-6
+ * slide film is clear, so it reads near black. Shared by the film templates so
+ * the same stock never appears on two different bases.
+ */
+function filmBaseFor(filmSimulation: string, make: string): { base: string; ink: string; dimInk: string; negative: boolean } {
+  const tag = filmSimulation + ' ' + make;
+  const slide = /velvia|provia|ektachrome|astia|sensia|e100|e-6|slide|chrome/i.test(tag);
+  // A Leica body with no film simulation falls back to Monopan, so it has to
+  // read as B&W even though the stock name never reaches the config.
+  const bw =
+    /tri-x|trix|t-max|tmax|hp5|fp4|acros|monopan|xp2|delta|neopan|b\/w/i.test(tag) ||
+    (!filmSimulation && /leica/i.test(make));
+  const fuji = /fuji|provia|velvia|eterna|classic|astia/i.test(tag);
+  if (!slide && !bw) {
+    return { base: '#b9651c', ink: 'rgba(56, 27, 6, 0.95)', dimInk: 'rgba(56, 27, 6, 0.62)', negative: true };
+  }
+  return {
+    base: bw ? '#191a1d' : '#0a0a0c',
+    ink: fuji ? '#34d399' : '#f59e0b',
+    dimInk: fuji ? 'rgba(52, 211, 153, 0.45)' : 'rgba(245, 158, 11, 0.45)',
+    negative: false,
+  };
+}
+
 // -----------------------------------------------------------------------------
 // 7. Template: Film Roll (复古 35mm 胶卷负片 / 真实齿孔、DX 条形码与冲印记号)
 // -----------------------------------------------------------------------------
@@ -1755,24 +2075,26 @@ function renderFilmRollFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
-  // Proportions: True 35mm film strip rebate bands on top and bottom,
-  // NO bizarre vertical slice neighbor frames that distort aspect ratio and break physics!
+  // Proportions: true 35mm strip rebate bands top and bottom, plus the
+  // neighbouring exposures the strip continues into when that option is on.
   const padTop = Math.max(Math.round(imgW * 0.085), 64);
   const padBottom = Math.max(Math.round(imgW * 0.085), 64);
   const padX = Math.max(Math.round(imgW * 0.035), 24);
+  const neighborW = config.showNeighborFrames ? Math.max(Math.round(imgW * 0.14), 24) : 0;
 
-  const canvasW = imgW + padX * 2;
+  const canvasW = imgW + (padX + neighborW) * 2;
   const canvasH = imgH + padTop + padBottom;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   const photoTop = padTop;
+  const photoX = padX + neighborW;
 
-  // 1. Film base: deep obsidian acetate black
-  ctx.fillStyle = '#0d0d0f';
+  // 1. Film base: the material this stock was developed onto
+  const film = filmBaseFor(config.filmSimulation || '', exif.make || '');
+  ctx.fillStyle = film.base;
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   // Subtle sheen across both rebate bands
@@ -1787,13 +2109,38 @@ function renderFilmRollFrame(
   ctx.fillStyle = sheenBottom;
   ctx.fillRect(0, canvasH - padBottom, canvasW, padBottom);
 
+  // 1b. The neighbouring exposures: a real strip runs edge to edge, so the
+  //     frames either side of this one are cropped by the canvas. Each is the
+  //     same negative at true scale — slicing this frame instead would wreck
+  //     its geometry — shaded back so this exposure stays the subject.
+  if (neighborW > 0) {
+    const slivers = [
+      { keepX: 0, imgX: neighborW - imgW, seamX: neighborW },
+      { keepX: canvasW - neighborW, imgX: canvasW - neighborW, seamX: canvasW - neighborW },
+    ];
+    slivers.forEach(({ keepX, imgX, seamX }) => {
+      ctx.drawImage(img, imgX, photoTop, imgW, imgH);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(imgX - 0.5, photoTop - 0.5, imgW + 1, imgH + 1);
+
+      const outerX = seamX === neighborW ? 0 : canvasW;
+      const shade = ctx.createLinearGradient(outerX, 0, seamX, 0);
+      shade.addColorStop(0, 'rgba(6, 6, 8, 0.78)');
+      shade.addColorStop(1, 'rgba(6, 6, 8, 0.44)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(keepX, photoTop, neighborW, imgH);
+    });
+  }
+
   // 2. Draw Main Photo (undistorted, full quality)
-  ctx.drawImage(img, padX, photoTop, imgW, imgH);
+  ctx.drawImage(img, photoX, photoTop, imgW, imgH);
 
   // Crisp photo boundary hairline
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
   ctx.lineWidth = 1;
-  ctx.strokeRect(padX - 0.5, photoTop - 0.5, imgW + 1, imgH + 1);
+  ctx.strokeRect(photoX - 0.5, photoTop - 0.5, imgW + 1, imgH + 1);
 
   // 3. Authentic KS-1870 Sprocket Holes (~8 per 35mm frame exposure width)
   const targetHoles = Math.max(Math.round(canvasW / (imgW * 0.12)), 8);
@@ -1850,8 +2197,9 @@ function renderFilmRollFrame(
 
   // 4. Determine Authentic Film Tone
   const isFuji = /fuji|provia|velvia|eterna|classic|astia/i.test(config.filmSimulation || exif.make || '');
-  const filmColor = isFuji ? '#34d399' : '#f59e0b';
-  const filmDimColor = isFuji ? 'rgba(52, 211, 153, 0.45)' : 'rgba(245, 158, 11, 0.45)';
+  // Edge print has to carry on the base the stock was developed onto
+  const filmColor = film.ink;
+  const filmDimColor = film.dimInk;
 
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const fontSize = Math.max(Math.round(12.5 * fontScale), 10);
@@ -1868,11 +2216,13 @@ function renderFilmRollFrame(
   const topLeftBits = [`▶ ${filmName} · SAFETY FILM`];
   if (config.filmCode.trim()) topLeftBits.push(config.filmCode.trim().toUpperCase());
   const topLeftText = topLeftBits.join(' · ');
-  const topCenterText = modelText ? `[ ${modelText.toUpperCase()} ]` : '';
+  const topCenterText = modelText ? `[ ${modelText} ]` : '';
 
-  // Fix EXP EXP bug:
+  // Film-roll exposure label: keep text that already mentions EXP verbatim,
+  // otherwise prefix it. The default '24 · EXP 36' must not render as
+  // 'EXP 24 · EXP 36'.
   const rawExp = config.filmExp.trim();
-  const expFormatted = rawExp ? (/^exp/i.test(rawExp) ? rawExp : `EXP ${rawExp}`) : (exif.iso ? `ISO ${exif.iso}` : 'EXP 36');
+  const expFormatted = rawExp ? formatFilmExp(rawExp) : (exif.iso ? `ISO ${exif.iso}` : 'EXP 36');
   const topRightText = `▶ ${expFormatted} ▷ ▷ ▷`;
 
   const sideMaxW = Math.round(canvasW * 0.38);
@@ -1881,42 +2231,43 @@ function renderFilmRollFrame(
   ctx.textAlign = 'left';
   const topLeftW = measureFittedText(ctx, topLeftText, sideMaxW);
   const topRightW = topRightText ? measureFittedText(ctx, topRightText, Math.round(canvasW * 0.30)) : 0;
-  const topCenterW = nikonModelImg
-    ? Math.round((nikonModelImg.width / nikonModelImg.height) * Math.round(fontSize * 1.15))
+  const topCenterW = modelMarkImg
+    ? Math.round((modelMarkImg.width / modelMarkImg.height) * Math.round(fontSize * 1.15))
     : (topCenterText ? measureFittedText(ctx, topCenterText, Math.round(canvasW * 0.34)) : 0);
-  const topLeftEnd = padX + topLeftW;
-  const topRightStart = canvasW - padX - topRightW;
+  const topLeftEnd = photoX + topLeftW;
+  const topRightStart = photoX + imgW - topRightW;
   const topCenterFits =
     topCenterW > 0 &&
     canvasW / 2 - topCenterW / 2 - topLeftEnd >= minGap &&
     topRightStart - (canvasW / 2 + topCenterW / 2) >= minGap;
 
   ctx.fillStyle = filmColor;
-  drawFittedText(ctx, topLeftText, padX, topTextY, sideMaxW, 'left');
-  if (nikonModelImg && topCenterFits) {
+  drawFittedText(ctx, topLeftText, photoX, topTextY, sideMaxW, 'left');
+  if (modelMarkImg && topCenterFits) {
     const modelH = Math.round(fontSize * 1.15);
-    const modelW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelH);
-    ctx.drawImage(nikonModelImg, Math.round(canvasW / 2 - modelW / 2), Math.round(topTextY - modelH / 2), modelW, modelH);
+    const modelW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelH);
+    ctx.drawImage(modelMarkImg, Math.round(canvasW / 2 - modelW / 2), Math.round(topTextY - modelH / 2), modelW, modelH);
   } else if (topCenterText && topCenterFits) {
     ctx.fillStyle = filmDimColor;
     drawFittedText(ctx, topCenterText, canvasW / 2, topTextY, Math.round(canvasW * 0.34), 'center');
   }
   if (topRightText) {
     ctx.fillStyle = filmColor;
-    drawFittedText(ctx, topRightText, canvasW - padX, topTextY, Math.round(canvasW * 0.30), 'right');
+    drawFittedText(ctx, topRightText, photoX + imgW, topTextY, Math.round(canvasW * 0.30), 'right');
   }
 
   // 6. Bottom Rebate Markings
   const bottomTextY = photoTop + imgH + padBottom * 0.24;
   const brandLogo = logoImg;
 
-  let leftCursor = padX;
+  let leftCursor = photoX;
   const frameNoText = config.filmFrameNo.trim() ? `◀◀ ${config.filmFrameNo.trim()}` : '◀◀ 24A';
   ctx.fillStyle = filmColor;
   const w = drawFittedText(ctx, frameNoText, leftCursor, bottomTextY, Math.round(canvasW * 0.16), 'left');
   leftCursor += w + Math.round(10 * fontScale);
 
-  const logoH = brandLogo ? Math.max(Math.round(fontSize * 1.4), 12) : 0;
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const logoH = brandLogo ? Math.max(Math.round(fontSize * 1.4 * logoScale), 8) : 0;
   const logoW = brandLogo ? Math.round((brandLogo.width / brandLogo.height) * logoH) : 0;
   if (brandLogo) {
     ctx.drawImage(brandLogo, leftCursor, bottomTextY - logoH / 2, logoW, logoH);
@@ -1953,7 +2304,7 @@ function renderFilmRollFrame(
   const bottomRightText = [dateShort, noteText].filter(Boolean).join('  ');
 
   const bottomRightW = bottomRightText ? measureFittedText(ctx, bottomRightText, Math.round(canvasW * 0.36)) : 0;
-  const bottomRightStart = canvasW - padX - bottomRightW;
+  const bottomRightStart = photoX + imgW - bottomRightW;
   const bottomCenterW = bottomCenterText ? measureFittedText(ctx, bottomCenterText, Math.round(canvasW * 0.40)) : 0;
   const bottomCenterFits =
     bottomCenterW > 0 &&
@@ -1966,7 +2317,7 @@ function renderFilmRollFrame(
   }
   if (bottomRightText) {
     ctx.fillStyle = filmColor;
-    drawFittedText(ctx, bottomRightText, canvasW - padX, bottomTextY, Math.round(canvasW * 0.36), 'right');
+    drawFittedText(ctx, bottomRightText, photoX + imgW, bottomTextY, Math.round(canvasW * 0.36), 'right');
   }
 
   // 7. Quartz Date Stamp burned into photo corner
@@ -1983,7 +2334,7 @@ function renderFilmRollFrame(
       ctx.fillStyle = 'rgba(255, 149, 54, 0.88)';
       ctx.shadowColor = 'rgba(255, 120, 30, 0.55)';
       ctx.shadowBlur = Math.round(stampSize * 0.35);
-      ctx.fillText(stampText, padX + imgW - inset, photoTop + imgH - inset);
+      ctx.fillText(stampText, photoX + imgW - inset, photoTop + imgH - inset);
       ctx.restore();
     }
   }
@@ -1999,7 +2350,7 @@ function renderMediumFormatFrame(
   imgW: number,
   imgH: number,
   config: FrameConfig,
-  _exif: ExifData,
+  exif: ExifData,
   isDark: boolean,
   modelText: string,
   lensText: string,
@@ -2007,22 +2358,30 @@ function renderMediumFormatFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.05)), 28);
   const topRebateH = Math.max(Math.round(imgH * 0.065), Math.round(40 * fontScale));
   const bottomRebateH = Math.max(Math.round(imgH * 0.12), Math.round(88 * fontScale));
   const shutterLineH = Math.max(Math.round(14 * fontScale), 10);
+  // The negative is one piece resting on the mat: the frame plus a rebate above
+  // and below it, and a thin film edge either side to carry the gate notches.
+  const sideRebate = Math.max(Math.round(imgW * 0.028), 14);
+  const lowerRebateH = Math.max(Math.round(imgH * 0.045), 22);
 
-  const canvasW = imgW + padX * 2;
-  const canvasH = imgH + padX + topRebateH + bottomRebateH + shutterLineH;
+  const canvasW = imgW + (padX + sideRebate) * 2;
+  const canvasH = imgH + padX + topRebateH + bottomRebateH + shutterLineH + lowerRebateH;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
-  const photoX = padX;
+  const photoX = padX + sideRebate;
   const photoY = topRebateH + Math.round(padX * 0.4);
+  const filmX = photoX - sideRebate;
+  const filmY = photoY - topRebateH;
+  const filmW = imgW + sideRebate * 2;
+  const filmH = topRebateH + imgH + lowerRebateH;
+  const filmBottom = photoY + imgH + lowerRebateH;
 
   // Background - Authentic medium format carbon rebate or clean gallery white/custom
   if (config.backgroundType === 'frosted_blur') {
@@ -2038,13 +2397,24 @@ function renderMediumFormatFrame(
     ctx.fillRect(0, 0, canvasW, canvasH);
   }
 
-  // Draw photo with optional shadow
-  const shadowBlur = config.shadowRadius;
-  const shadowOpacity = config.shadowOpacity;
-  drawPhotoWithOptionalShadow(ctx, img, photoX, photoY, imgW, imgH, config.borderRadius, shadowBlur, shadowOpacity);
+  // The negative itself: base colour of the stock, lifted off the board with a
+  // shadow so it reads as a physical piece of film on the mat.
+  const film = filmBaseFor(config.filmSimulation || '', exif.make || '');
+  ctx.save();
+  ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.20)';
+  ctx.shadowBlur = Math.max(Math.round(padX * 0.35), 8);
+  ctx.shadowOffsetY = Math.max(Math.round(padX * 0.12), 3);
+  ctx.fillStyle = film.base;
+  ctx.fillRect(filmX, filmY, filmW, filmH);
+  ctx.restore();
 
-  // Subtle photo rebate hairline
-  ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.10)';
+  // Draw photo with the shadow of the active background material
+  const isFrosted = config.backgroundType === 'frosted_blur';
+  const shadow = photoShadowFor(config, isFrosted);
+  drawPhotoWithOptionalShadow(ctx, img, photoX, photoY, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
+
+  // Crisp frame edge where the exposure sits on the film
+  ctx.strokeStyle = film.negative ? 'rgba(60, 28, 6, 0.45)' : 'rgba(255, 255, 255, 0.12)';
   ctx.lineWidth = 1;
   ctx.strokeRect(photoX - 0.5, photoY - 0.5, imgW + 1, imgH + 1);
 
@@ -2054,34 +2424,19 @@ function renderMediumFormatFrame(
   const notchY1 = photoY + imgH * 0.35;
   const notchY2 = photoY + imgH * 0.65;
 
-  const isFrosted = config.backgroundType === 'frosted_blur';
   const drawNotch = (ny: number) => {
     ctx.save();
-    if (isFrosted) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(photoX - 1, ny - notchH / 2);
-      ctx.lineTo(photoX + notchW, ny);
-      ctx.lineTo(photoX - 1, ny + notchH / 2);
-      ctx.closePath();
-      ctx.clip();
-      drawDeepFrostedBackground(ctx, img, canvasW, canvasH, config.blurIntensity);
-      ctx.restore();
-    } else {
-      const notchBg = config.backgroundType === 'white'
-        ? '#ffffff'
-        : (config.backgroundType === 'custom' ? (config.customBackgroundColor || (isDark ? '#0b0c0e' : '#ffffff')) : '#0b0c0e');
-      ctx.fillStyle = notchBg;
-      ctx.beginPath();
-      ctx.moveTo(photoX - 1, ny - notchH / 2);
-      ctx.lineTo(photoX + notchW, ny);
-      ctx.lineTo(photoX - 1, ny + notchH / 2);
-      ctx.closePath();
-      ctx.fill();
-    }
+    // The gate notch masks the exposure, so the unexposed film base shows here
+    ctx.fillStyle = film.base;
+    ctx.beginPath();
+    ctx.moveTo(photoX - 1, ny - notchH / 2);
+    ctx.lineTo(photoX + notchW, ny);
+    ctx.lineTo(photoX - 1, ny + notchH / 2);
+    ctx.closePath();
+    ctx.fill();
 
     // Delicate highlight stroke on notch rim
-    ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.15)';
+    ctx.strokeStyle = film.negative ? 'rgba(70, 34, 8, 0.55)' : 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(photoX - 0.5, ny - notchH / 2);
@@ -2094,34 +2449,39 @@ function renderMediumFormatFrame(
   drawNotch(notchY1);
   drawNotch(notchY2);
 
-  // Top 120 Film Rebate Markings: Dynamic Authentic Gate Name
+  // Top 120 rebate markings: the backing/film edge carries the stock and the
+  // format (6×4.5 … 6×17), never the camera's gate name.
   const ratio = imgW / imgH;
-  let gateName = '6×6 GATE';
-  if (ratio >= 0.92 && ratio <= 1.08) gateName = '6×6 GATE';
-  else if (ratio > 1.08 && ratio <= 1.28) gateName = '6×7 GATE';
-  else if (ratio > 1.28 && ratio <= 1.42) gateName = '645 GATE';
-  else if (ratio > 1.42 && ratio <= 1.85) gateName = '6×9 GATE';
-  else if (ratio > 1.85) gateName = '6×17 PANORAMA';
-  else if (ratio < 0.92) gateName = 'PORTRAIT GATE';
+  let gateName = '6×6';
+  if (ratio > 1.08 && ratio <= 1.28) gateName = '6×7';
+  else if (ratio > 1.28 && ratio <= 1.42) gateName = '6×4.5';
+  else if (ratio > 1.42 && ratio <= 1.85) gateName = '6×9';
+  else if (ratio > 1.85) gateName = '6×17';
+  else if (ratio < 0.92) gateName = '6×4.5';
 
-  const topTextY = Math.round(topRebateH * 0.55);
+  const topTextY = filmY + Math.round(topRebateH * 0.5);
   const fontSizeTop = Math.max(Math.round(12 * fontScale), 10);
   ctx.font = `500 ${fontSizeTop}px 'Brass Mono', 'Courier New', monospace`;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isDark ? 'rgba(235, 235, 240, 0.65)' : 'rgba(31, 41, 55, 0.78)';
+  ctx.fillStyle = film.ink;
 
-  const topLeftText = `120 FILM · ${gateName}`;
+  const topLeftText = `120 · ${gateName}`;
   const filmStock = (config.filmSimulation || 'KODAK TRI-X 400').toUpperCase();
   const topCenterText = `[ ${filmStock} ]`;
-  const frameCounter = config.filmFrameNo ? `№ ${config.filmFrameNo.trim()}` : (config.filmExp ? `EXP ${config.filmExp.trim()}` : 'EXP 12');
+  const frameCounter = config.filmFrameNo ? `№ ${config.filmFrameNo.trim()}` : (config.filmExp ? formatFilmExp(config.filmExp) : 'EXP 12');
   const topRightText = `▶ ${frameCounter} ▷`;
 
   drawFittedText(ctx, topLeftText, photoX, topTextY, Math.round(canvasW * 0.30), 'left');
   drawFittedText(ctx, topCenterText, canvasW / 2, topTextY, Math.round(canvasW * 0.34), 'center');
   drawFittedText(ctx, topRightText, canvasW - photoX, topTextY, Math.round(canvasW * 0.30), 'right');
 
+  // Lower rebate: the frame index rides the film edge beside the frame
+  const lowerTextY = photoY + imgH + Math.round(lowerRebateH * 0.5);
+  ctx.fillStyle = film.dimInk;
+  drawFittedText(ctx, `▷ ${config.filmFrameNo.trim() || '12'} ◁`, canvasW / 2, lowerTextY, Math.round(imgW * 0.5), 'center');
+
   // Middle Accent: Amber Shutter Line & Indicator Scale
-  const shutterY = photoY + imgH + Math.round(shutterLineH * 0.55);
+  const shutterY = filmBottom + Math.round(shutterLineH * 0.55);
   ctx.save();
   ctx.strokeStyle = isDark ? '#f97316' : '#ea580c';
   ctx.lineWidth = Math.max(Math.round(1.5 * fontScale), 1);
@@ -2153,14 +2513,14 @@ function renderMediumFormatFrame(
   // Left: Camera Model & Lens
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  if (nikonModelImg) {
+  if (modelMarkImg) {
     const modelLogoH = Math.round(mainFontSize * 1.25);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
-    ctx.drawImage(nikonModelImg, photoX, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
+    ctx.drawImage(modelMarkImg, photoX, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
   } else if (modelText) {
     ctx.font = `600 ${mainFontSize}px '${fontFam}', sans-serif`;
     ctx.fillStyle = isDark ? '#f3f4f6' : '#0f172a';
-    drawFittedText(ctx, modelText.toUpperCase(), photoX, lineY1, Math.round(imgW * 0.40), 'left');
+    drawFittedText(ctx, modelText, photoX, lineY1, Math.round(imgW * 0.40), 'left');
   }
 
   const leftSubText = [lensText, noteText].filter(Boolean).join('  ·  ');
@@ -2173,7 +2533,8 @@ function renderMediumFormatFrame(
   // Center: Camera Brand Logo
   const brandLogo = logoImg;
   if (brandLogo) {
-    const logoMaxH = Math.max(Math.round(mainFontSize * 1.6), 14);
+    const logoScale = config.logoSizeScale ?? 1.0;
+    const logoMaxH = Math.max(Math.round(mainFontSize * 1.6 * logoScale), 10);
     const logoW = Math.round((brandLogo.width / brandLogo.height) * logoMaxH);
     const logoX = Math.round(canvasW / 2 - logoW / 2);
     const logoY = Math.round((lineY1 + lineY2) / 2 - logoMaxH / 2);
@@ -2233,7 +2594,7 @@ function renderMuseumMatteFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.07)), 36);
@@ -2243,8 +2604,7 @@ function renderMuseumMatteFrame(
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padTop + padBottom;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   const isDark = config.backgroundType === 'dark' || isFrosted;
 
@@ -2323,7 +2683,8 @@ function renderMuseumMatteFrame(
   ctx.textBaseline = 'middle';
 
   const brandLogo = logoImg;
-  const logoH = brandLogo ? Math.max(Math.round(titleFontSize * 1.5), 14) : 0;
+  const logoScale = config.logoSizeScale ?? 1.0;
+  const logoH = brandLogo ? Math.max(Math.round(titleFontSize * 1.5 * logoScale), 10) : 0;
   const logoW = brandLogo ? Math.round((brandLogo.width / brandLogo.height) * logoH) : 0;
   const maxWingW = Math.round(canvasW / 2 - logoW / 2 - padX - Math.round(18 * fontScale));
 
@@ -2339,10 +2700,10 @@ function renderMuseumMatteFrame(
   drawFittedText(ctx, makeDateStr, padX, plaqueY2, maxWingW, 'left');
 
   // Right Wing: Artwork title (model) & exposure specifications
-  if (nikonModelImg) {
+  if (modelMarkImg) {
     const modelLogoH = Math.round(titleFontSize * 1.15);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
-    ctx.drawImage(nikonModelImg, canvasW - padX - modelLogoW, plaqueY1 - modelLogoH / 2, modelLogoW, modelLogoH);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
+    ctx.drawImage(modelMarkImg, canvasW - padX - modelLogoW, plaqueY1 - modelLogoH / 2, modelLogoW, modelLogoH);
   } else {
     const workTitle = (modelText || 'UNTITLED').toUpperCase();
     ctx.font = `600 ${titleFontSize}px '${fontFam}', serif`;
@@ -2366,12 +2727,15 @@ function renderMuseumMatteFrame(
 }
 
 function extractPhotoPalette(img: HTMLImageElement): string[] {
+  const cached = paletteCache.get(img);
+  if (cached) return cached;
+  const fallback = ['#1e293b', '#e11d48', '#3b82f6', '#f8fafc'];
   try {
     const probe = document.createElement('canvas');
     probe.width = 16;
     probe.height = 16;
     const ctx = probe.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return ['#1e293b', '#e11d48', '#3b82f6', '#f8fafc'];
+    if (!ctx) return fallback;
     ctx.drawImage(img, 0, 0, 16, 16);
     const data = ctx.getImageData(0, 0, 16, 16).data;
 
@@ -2401,9 +2765,11 @@ function extractPhotoPalette(img: HTMLImageElement): string[] {
     const toHex = (s: ColorSample) =>
       `#${s.r.toString(16).padStart(2, '0')}${s.g.toString(16).padStart(2, '0')}${s.b.toString(16).padStart(2, '0')}`;
 
-    return [toHex(shadow), toHex(vibrant), toHex(midtone), toHex(highlight)];
+    const palette = [toHex(shadow), toHex(vibrant), toHex(midtone), toHex(highlight)];
+    paletteCache.set(img, palette);
+    return palette;
   } catch {
-    return ['#1e293b', '#e11d48', '#3b82f6', '#f8fafc'];
+    return fallback;
   }
 }
 
@@ -2427,7 +2793,7 @@ function renderStreetSplitFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg: HTMLImageElement | null
+  modelMarkImg: HTMLImageElement | null
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.045)), 22);
@@ -2436,8 +2802,7 @@ function renderStreetSplitFrame(
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padX + barH;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   const isDark = config.backgroundType === 'dark' || isFrosted;
 
@@ -2456,9 +2821,8 @@ function renderStreetSplitFrame(
   }
 
   // Draw Photo with optional shadow & border radius
-  const shadowBlur = isFrosted ? Math.max(config.shadowRadius, 30) : config.shadowRadius;
-  const shadowOpacity = isFrosted ? Math.max(config.shadowOpacity, 0.4) : config.shadowOpacity;
-  drawPhotoWithOptionalShadow(ctx, img, padX, padX, imgW, imgH, config.borderRadius, shadowBlur, shadowOpacity);
+  const shadow = photoShadowFor(config, isFrosted);
+  drawPhotoWithOptionalShadow(ctx, img, padX, padX, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
 
   // Subtle photo hairline border
   ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)';
@@ -2494,27 +2858,28 @@ function renderStreetSplitFrame(
   // --- Left Wing: Model Identity & 4-Color Extracted Palette Swatch + Recipe Badge ---
   let leftCursor = padX;
   const brandLogo = logoImg;
+  const logoScale = config.logoSizeScale ?? 1.0;
   if (brandLogo) {
-    const logoH = Math.max(Math.round(mainFontSize * 1.4), 13);
+    const logoH = Math.max(Math.round(mainFontSize * 1.4 * logoScale), 8);
     const logoW = Math.round((brandLogo.width / brandLogo.height) * logoH);
     ctx.drawImage(brandLogo, leftCursor, lineY1 - logoH / 2, logoW, logoH);
     leftCursor += logoW + Math.round(8 * fontScale);
   }
 
-  if (nikonModelImg) {
-    const modelLogoH = Math.round(mainFontSize * 1.15);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
+  if (modelMarkImg) {
+    const modelLogoH = Math.round(mainFontSize * 1.15 * logoScale);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
     const availW = Math.max(splitX - leftCursor - Math.round(12 * fontScale), 40);
     if (modelLogoW <= availW) {
-      ctx.drawImage(nikonModelImg, leftCursor, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
+      ctx.drawImage(modelMarkImg, leftCursor, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
     } else {
-      ctx.drawImage(nikonModelImg, leftCursor, lineY1 - modelLogoH / 2, availW, (availW / modelLogoW) * modelLogoH);
+      ctx.drawImage(modelMarkImg, leftCursor, lineY1 - modelLogoH / 2, availW, (availW / modelLogoW) * modelLogoH);
     }
   } else if (modelText) {
     ctx.font = `700 ${mainFontSize}px '${fontFam}', sans-serif`;
     ctx.fillStyle = textColor;
     const availW = Math.max(splitX - leftCursor - Math.round(12 * fontScale), 40);
-    drawFittedText(ctx, modelText.toUpperCase(), leftCursor, lineY1, availW, 'left');
+    drawFittedText(ctx, modelText, leftCursor, lineY1, availW, 'left');
   }
 
   // Row 2 Left: Extracted 4-color palette swatch dots
@@ -2557,7 +2922,11 @@ function renderStreetSplitFrame(
 
   const drawMatrixCell = (label: string, val: string, x: number, y: number, maxW: number) => {
     ctx.font = `500 ${subFontSize * 0.85}px 'Brass Mono', monospace`;
-    ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.40)' : 'rgba(0, 0, 0, 0.38)';
+    ctx.fillStyle = isDark
+      ? 'rgba(255, 255, 255, 0.40)'
+      : isFrosted
+        ? '#151c2a'
+        : 'rgba(0, 0, 0, 0.38)';
     const lblW = ctx.measureText(label).width;
     ctx.fillText(label, x, y);
 
@@ -2616,7 +2985,7 @@ function renderSlideMountFrame(
   dateText: string,
   noteText: string,
   logoImg: HTMLImageElement | null,
-  nikonModelImg?: HTMLImageElement | null
+  modelMarkImg?: HTMLImageElement | null
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.06)), 32);
@@ -2626,8 +2995,7 @@ function renderSlideMountFrame(
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padX + topBarH + bottomBarH;
 
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
 
   const photoX = padX;
   const photoY = topBarH + Math.round(padX * 0.4);
@@ -2706,14 +3074,14 @@ function renderSlideMountFrame(
   const fontFam = config.fontFamily || 'Noto Sans SC';
 
   // Left: Camera & Optics
-  if (nikonModelImg) {
+  if (modelMarkImg) {
     const modelLogoH = Math.round(mainFontSize * 1.2);
-    const modelLogoW = Math.round((nikonModelImg.width / nikonModelImg.height) * modelLogoH);
-    ctx.drawImage(nikonModelImg, photoX, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
+    const modelLogoW = Math.round((modelMarkImg.width / modelMarkImg.height) * modelLogoH);
+    ctx.drawImage(modelMarkImg, photoX, lineY1 - modelLogoH / 2, modelLogoW, modelLogoH);
   } else if (modelText) {
     ctx.font = `700 ${mainFontSize}px '${fontFam}', sans-serif`;
     ctx.fillStyle = isDark ? '#f3f4f6' : '#292524';
-    drawFittedText(ctx, modelText.toUpperCase(), photoX, lineY1, Math.round(imgW * 0.42), 'left');
+    drawFittedText(ctx, modelText, photoX, lineY1, Math.round(imgW * 0.42), 'left');
   }
 
   const leftSubText = [lensText, paramsText].filter(Boolean).join('  ·  ');
@@ -2726,7 +3094,8 @@ function renderSlideMountFrame(
   // Center: Brand Logo
   const brandLogo = logoImg;
   if (brandLogo) {
-    const logoMaxH = Math.max(Math.round(mainFontSize * 1.5), 14);
+    const logoScale = config.logoSizeScale ?? 1.0;
+    const logoMaxH = Math.max(Math.round(mainFontSize * 1.5 * logoScale), 10);
     const logoW = Math.round((brandLogo.width / brandLogo.height) * logoMaxH);
     const logoX = Math.round(canvasW / 2 - logoW / 2);
     const logoY = Math.round((lineY1 + lineY2) / 2 - logoMaxH / 2);
@@ -2746,3 +3115,399 @@ function renderSlideMountFrame(
   drawFittedText(ctx, rightSubText, canvasW - photoX, lineY2, Math.round(imgW * 0.40), 'right');
 }
 
+// -----------------------------------------------------------------------------
+// 12. Template: Viewfinder (单反取景器 · 实拍对焦屏蚀刻线与液晶参数条风格)
+// -----------------------------------------------------------------------------
+function toNikonLcd(str: string): string {
+  return str.replace(/0/g, 'o');
+}
+
+function formatViewfinderDate(rawDate?: string): string {
+  if (!rawDate) return '';
+  const m = rawDate.match(/^(\d{4})[:.\-](\d{1,2})[:.\-](\d{1,2})/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+  return rawDate.replace(/:/g, '-');
+}
+
+// Real OVF readout: bare shutter denominator (1/30 -> '3o'); literal seconds carry a " mark.
+function formatViewfinderShutter(exif: ExifData): { text: string; seconds: boolean } | null {
+  if (!exif.exposure_time) return null;
+  const exp = exif.exposure_time.trim().replace(/s$/i, '').trim();
+  const frac = exp.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (frac) return { text: toNikonLcd(frac[2]), seconds: false };
+  const num = parseFloat(exp);
+  if (!isNaN(num)) return { text: toNikonLcd(String(num)), seconds: true };
+  return { text: toNikonLcd(exp), seconds: true };
+}
+
+// Real OVF readout: 'F3.5' style aperture; single-digit integers keep the '.o' LCD zero.
+function formatViewfinderAperture(exif: ExifData): string | null {
+  if (!exif.f_number) return null;
+  // EXIF apertures arrive as 'ƒ/1.4', 'f/4', 'F5.6' … — pull the number first
+  // (the 'ƒ' U+0192 prefix is not ASCII 'f').
+  const raw = exif.f_number.trim();
+  const numMatch = raw.match(/\d+(?:[.,]\d+)?/);
+  if (numMatch) {
+    const num = parseFloat(numMatch[0].replace(',', '.'));
+    if (!isNaN(num)) {
+      return `F${Number.isInteger(num) && num < 10 ? `${num}.o` : toNikonLcd(num.toString())}`;
+    }
+  }
+  return `F${toNikonLcd(raw.replace(/^[fFƒ]\/?/, ''))}`;
+}
+
+function renderViewfinderFrame(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  imgW: number,
+  imgH: number,
+  config: FrameConfig,
+  exif: ExifData,
+  modelText: string,
+  lensText: string,
+  dateText: string,
+  noteText: string,
+  logoImg: HTMLImageElement | null,
+  _modelMarkImg?: HTMLImageElement | null
+) {
+  const canvasW = imgW;
+  const refH = verticalReferenceHeight(imgW, imgH, 0.9);
+  const barHeight = Math.max(
+    Math.round(refH * (config.bottomBarHeightPercent / 100)),
+    Math.round(imgW * 0.05),
+    44
+  );
+  const canvasH = imgH + barHeight;
+
+  prepareCanvas(canvas, ctx, canvasW, canvasH);
+
+  const fontScale = (imgW / 1200) * config.fontSizeScale;
+
+  // Solid deep optical viewfinder casing pitch black
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  // Photo: flush inside the viewfinder display
+  ctx.drawImage(img, 0, 0, imgW, imgH);
+
+  // 1. Dividing Groove / Light Seal Bezel at bottom of photo
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, imgH - 2, canvasW, 2);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, imgH);
+  ctx.lineTo(canvasW, imgH);
+  ctx.stroke();
+
+  // Etched hairline helpers: shadow pass offset by +1px plus a light rim on the
+  // nominal path, so marks read dark on bright scenes and light on dark ones,
+  // like real focusing screen etching.
+  const etchW = Math.max(1, 1.5 * fontScale);
+  const drawDualLine = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    shadowCol: string,
+    lightCol: string
+  ) => {
+    ctx.strokeStyle = shadowCol;
+    ctx.lineWidth = etchW;
+    ctx.beginPath();
+    ctx.moveTo(x1 + 1, y1 + 1);
+    ctx.lineTo(x2 + 1, y2 + 1);
+    ctx.stroke();
+
+    ctx.strokeStyle = lightCol;
+    ctx.lineWidth = etchW;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  };
+
+  const drawDualStroke = (path: Path2D, shadowCol: string, lightCol: string) => {
+    ctx.save();
+    ctx.translate(1, 1);
+    ctx.strokeStyle = shadowCol;
+    ctx.lineWidth = etchW;
+    ctx.stroke(path);
+    ctx.restore();
+
+    ctx.strokeStyle = lightCol;
+    ctx.lineWidth = etchW;
+    ctx.stroke(path);
+  };
+
+  const roundedRectPath = (x: number, y: number, w: number, h: number, r: number): Path2D => {
+    const p = new Path2D();
+    const rr = Math.min(r, w / 2, h / 2);
+    p.moveTo(x + rr, y);
+    p.lineTo(x + w - rr, y);
+    p.arcTo(x + w, y, x + w, y + rr, rr);
+    p.lineTo(x + w, y + h - rr);
+    p.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+    p.lineTo(x + rr, y + h);
+    p.arcTo(x, y + h, x, y + h - rr, rr);
+    p.lineTo(x, y + rr);
+    p.arcTo(x, y, x + rr, y, rr);
+    p.closePath();
+    return p;
+  };
+
+  // Rounded "[" (dir=1) or "]" (dir=-1) bracket; the open side faces the center.
+  const bracketPath = (x: number, y: number, w: number, h: number, r: number, dir: 1 | -1): Path2D => {
+    const p = new Path2D();
+    const rr = Math.min(r, w / 2, h / 2);
+    if (dir === 1) {
+      p.moveTo(x + w, y);
+      p.lineTo(x + rr, y);
+      p.arcTo(x, y, x, y + rr, rr);
+      p.lineTo(x, y + h - rr);
+      p.arcTo(x, y + h, x + rr, y + h, rr);
+      p.lineTo(x + w, y + h);
+    } else {
+      p.moveTo(x, y);
+      p.lineTo(x + w - rr, y);
+      p.arcTo(x + w, y, x + w, y + rr, rr);
+      p.lineTo(x + w, y + h - rr);
+      p.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+      p.lineTo(x, y + h);
+    }
+    return p;
+  };
+
+  // 2. Optical Focusing Screen Elements (on photo area)
+  const cx = Math.round(imgW / 2);
+  const cy = Math.round(imgH / 2);
+
+  // Center AF frame: a small rounded etched square (geometry shared with the grid gap)
+  const afSize = Math.max(Math.round(imgW * 0.042), 24);
+  const afHalf = afSize / 2;
+  const etchShadow = 'rgba(0, 0, 0, 0.25)';
+  const etchLight = 'rgba(255, 255, 255, 0.28)';
+
+  // (A) Focusing screen grid: hairlines at 1/6, 1/2, 5/6, as on the real screen
+  if (config.showViewfinderGrid) {
+    const gridShadow = 'rgba(0, 0, 0, 0.18)';
+    const gridLight = 'rgba(255, 255, 255, 0.10)';
+    const gx1 = Math.round(imgW / 6);
+    const gx2 = Math.round(imgW / 2);
+    const gx3 = Math.round((imgW * 5) / 6);
+    const gy1 = Math.round(imgH / 6);
+    const gy2 = Math.round(imgH / 2);
+    const gy3 = Math.round((imgH * 5) / 6);
+
+    drawDualLine(gx1, 0, gx1, imgH, gridShadow, gridLight);
+    drawDualLine(gx3, 0, gx3, imgH, gridShadow, gridLight);
+    drawDualLine(0, gy1, imgW, gy1, gridShadow, gridLight);
+    drawDualLine(0, gy3, imgW, gy3, gridShadow, gridLight);
+
+    // Center cross breaks around the AF frame, like the etched square interrupting it
+    if (config.showAfBrackets) {
+      const gap = afHalf + Math.max(2, 2 * fontScale);
+      drawDualLine(gx2, 0, gx2, cy - gap, gridShadow, gridLight);
+      drawDualLine(gx2, cy + gap, gx2, imgH, gridShadow, gridLight);
+      drawDualLine(0, gy2, cx - gap, gy2, gridShadow, gridLight);
+      drawDualLine(cx + gap, gy2, imgW, gy2, gridShadow, gridLight);
+    } else {
+      drawDualLine(gx2, 0, gx2, imgH, gridShadow, gridLight);
+      drawDualLine(0, gy2, imgW, gy2, gridShadow, gridLight);
+    }
+  }
+
+  // (B) Focusing screen AF marks (if enabled)
+  if (config.showAfBrackets) {
+    // Center AF frame: rounded etched square, never illuminated
+    const afR = Math.max(2, afSize * 0.16);
+    drawDualStroke(roundedRectPath(cx - afHalf, cy - afHalf, afSize, afSize, afR), etchShadow, etchLight);
+
+    // Metering circle: only the top and bottom arcs are etched, as on the real
+    // screen. Seen through an eyepiece the 12mm circle reads as a wide, shallow
+    // dome, so the arc is an ellipse flatter than a true circle. The vertical
+    // axis is capped so portrait frames don't grow a tall, circular-looking arc.
+    const arcA = imgW * 0.34;
+    const arcB = Math.min(imgH * 0.27, arcA * 0.85);
+    const topArc = new Path2D();
+    topArc.ellipse(cx, cy, arcA, arcB, 0, -Math.PI * 0.78, -Math.PI * 0.22);
+    drawDualStroke(topArc, etchShadow, etchLight);
+    const botArc = new Path2D();
+    botArc.ellipse(cx, cy, arcA, arcB, 0, Math.PI * 0.22, Math.PI * 0.78);
+    drawDualStroke(botArc, etchShadow, etchLight);
+
+    // Left/right AF area brackets: on the real screen the verticals sit about a
+    // quarter-frame in from the edges and the arms run outward until they leave
+    // the frame, so the etched mark reads as a big rounded "[" / "]" pair.
+    const brInner = imgW * 0.26;
+    const brW = imgW * 0.30;
+    const brH = imgH * 0.42;
+    const brR = Math.max(4, imgW * 0.032);
+    drawDualStroke(bracketPath(cx - brInner - brW, cy - brH / 2, brW, brH, brR, -1), etchShadow, etchLight);
+    drawDualStroke(bracketPath(cx + brInner, cy - brH / 2, brW, brH, brR, 1), etchShadow, etchLight);
+  }
+
+  // 3. Bottom LCD Status Strip — real OVF readout layout:
+  //    left = shutter + underlined aperture, right = flash icons + ISO value with
+  //    stacked ISO/AUTO tag, middle = watermark extras (logo / model / lens / date / note).
+  const fontSize = Math.max(Math.round(20 * fontScale), 13);
+  const weight = config.fontWeight || 700;
+  const isOrange = config.viewfinderColor === 'orange';
+  const lcdColor = isOrange ? '#ff9500' : '#9ef01a';
+  const lcdShadowColor = isOrange ? 'rgba(255, 149, 0, 0.45)' : 'rgba(158, 240, 26, 0.45)';
+  const cleanTextColor = isOrange ? '#ffaa33' : '#8fe47a';
+
+  const cleanFontFam = (config.fontFamily && config.fontFamily !== 'DSEG7 Classic')
+    ? config.fontFamily
+    : 'Noto Sans SC, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+
+  const freeSpace = Math.max(0, barHeight - fontSize);
+  const vShift = contentVerticalShift(config.contentVerticalOffset, freeSpace * 0.4);
+  const midY = imgH + barHeight / 2 + vShift;
+
+  const lcdFont = `italic ${weight} ${fontSize}px 'DSEG7 Classic', 'Brass Mono', monospace`;
+  const unitFont = `italic 700 ${Math.max(Math.round(fontSize * 0.60), 9)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif`;
+  const isoTagFont = `700 ${Math.max(Math.round(fontSize * 0.42), 8)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif`;
+  const metaFont = `700 ${Math.max(Math.round(fontSize * 0.76), 11)}px ${cleanFontFam}, sans-serif`;
+  const iconFont = `700 ${Math.max(Math.round(fontSize * 0.66), 10)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+
+  ctx.fillStyle = lcdColor;
+  ctx.shadowColor = lcdShadowColor;
+  ctx.shadowBlur = Math.max(1, Math.round(2 * fontScale));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  const padLeft = Math.max(Math.round(imgW * 0.024), 16);
+  const padRight = Math.max(Math.round(imgW * 0.024), 16);
+  const groupGap = Math.max(Math.round(24 * fontScale), 12);
+  const tightGap = Math.max(Math.round(6 * fontScale), 4);
+
+  // Left cluster: shutter + underlined aperture
+  const shutter = config.showParams ? formatViewfinderShutter(exif) : null;
+  const aperture = config.showParams ? formatViewfinderAperture(exif) : null;
+
+  let leftEndX = padLeft;
+  if (shutter) {
+    ctx.font = lcdFont;
+    ctx.fillStyle = lcdColor;
+    ctx.shadowColor = lcdShadowColor;
+    ctx.shadowBlur = Math.max(1, Math.round(2 * fontScale));
+    ctx.fillText(shutter.text, leftEndX, midY);
+    leftEndX += ctx.measureText(shutter.text).width;
+    if (shutter.seconds) {
+      ctx.font = unitFont;
+      ctx.fillText('"', leftEndX, midY - Math.round(fontSize * 0.14));
+      leftEndX += ctx.measureText('"').width;
+    }
+  }
+  if (aperture) {
+    if (shutter) leftEndX += groupGap;
+    ctx.font = lcdFont;
+    ctx.fillStyle = lcdColor;
+    ctx.shadowColor = lcdShadowColor;
+    ctx.shadowBlur = Math.max(1, Math.round(2 * fontScale));
+    const apW = ctx.measureText(aperture).width;
+    ctx.fillText(aperture, leftEndX, midY);
+    // Underline: the aperture-set mark shown on the real readout
+    ctx.fillRect(leftEndX, midY + Math.round(fontSize * 0.52), apW, etchW);
+    leftEndX += apW;
+  }
+
+  // Right cluster: flash "?" box + bolt, then ISO value with stacked ISO/AUTO tag
+  let rightBoundX = canvasW - padRight;
+  if (config.showParams && exif.iso) {
+    const isoVal = toNikonLcd(exif.iso.replace(/^ISO\s*/i, '').trim());
+
+    const boxW = Math.max(Math.round(fontSize * 0.62), 11);
+    const boxH = Math.max(Math.round(fontSize * 0.7), 13);
+    const boxX = rightBoundX - boxW;
+    const boxY = midY - boxH / 2;
+    ctx.strokeStyle = lcdColor;
+    ctx.lineWidth = Math.max(1, Math.round(1.2 * fontScale));
+    ctx.stroke(roundedRectPath(boxX, boxY, boxW, boxH, Math.max(2, boxW * 0.22)));
+    ctx.font = iconFont;
+    ctx.textAlign = 'center';
+    ctx.fillText('?', boxX + boxW / 2, midY + 1);
+    ctx.textAlign = 'left';
+
+    const boltH = Math.max(Math.round(fontSize * 0.6), 11);
+    const boltW = Math.round(boltH * 0.58);
+    const boltX = boxX - tightGap - boltW;
+    const boltY = midY - boltH / 2;
+    const bolt = new Path2D();
+    bolt.moveTo(boltX + boltW * 0.55, boltY);
+    bolt.lineTo(boltX + boltW * 0.05, boltY + boltH * 0.55);
+    bolt.lineTo(boltX + boltW * 0.38, boltY + boltH * 0.55);
+    bolt.lineTo(boltX + boltW * 0.25, boltY + boltH);
+    bolt.lineTo(boltX + boltW * 0.85, boltY + boltH * 0.42);
+    bolt.lineTo(boltX + boltW * 0.5, boltY + boltH * 0.42);
+    bolt.closePath();
+    ctx.fill(bolt);
+
+    ctx.font = lcdFont;
+    const isoW = ctx.measureText(isoVal).width;
+    const isoX = boltX - groupGap - isoW;
+    ctx.fillText(isoVal, isoX, midY);
+
+    ctx.font = isoTagFont;
+    const tagW = Math.max(ctx.measureText('ISO').width, ctx.measureText('AUTO').width);
+    const tagX = isoX - tightGap - tagW;
+    const tagShift = Math.round(fontSize * 0.21);
+    ctx.fillText('ISO', tagX, midY - tagShift);
+    ctx.fillText('AUTO', tagX, midY + tagShift);
+
+    rightBoundX = tagX;
+  }
+
+  // Middle cluster: watermark extras, centered between the two param clusters
+  const metaParts: string[] = [];
+  if (config.showParams) {
+    const focalText = formatFocalLength(exif, config.focalLengthMode || 'physical');
+    if (focalText) metaParts.push(focalText);
+  }
+  if (config.showModel && modelText) metaParts.push(modelText);
+  if (config.showLens && lensText) metaParts.push(lensText);
+  if (config.showDate && dateText) {
+    const formattedDate = formatViewfinderDate(dateText);
+    if (formattedDate) metaParts.push(formattedDate);
+  }
+  if (noteText) metaParts.push(noteText);
+  const metaStr = metaParts.join('  ·  ');
+
+  const spanL = leftEndX + (leftEndX > padLeft ? groupGap : 0);
+  const spanR = rightBoundX - (rightBoundX < canvasW - padRight ? groupGap : 0);
+  const midAvail = spanR - spanL;
+  if (midAvail > 0 && (metaStr || (logoImg && config.showLogo))) {
+    const logoScale = config.logoSizeScale ?? 1.0;
+    const logoH = Math.round(barHeight * 0.35 * logoScale);
+    const logoW = logoImg && config.showLogo ? Math.round((logoImg.width / logoImg.height) * logoH) : 0;
+    const logoGap = logoW ? Math.max(Math.round(12 * fontScale), 8) : 0;
+    const maxMetaW = Math.max(0, midAvail - logoW - logoGap);
+
+    ctx.font = metaFont;
+    const fittedW = metaStr ? Math.min(ctx.measureText(metaStr).width, maxMetaW) : 0;
+    let midX = spanL + Math.max(0, Math.round((midAvail - logoW - logoGap - fittedW) / 2));
+
+    if (logoImg && logoW) {
+      ctx.drawImage(logoImg, midX, midY - logoH / 2, logoW, logoH);
+      midX += logoW + logoGap;
+    }
+    if (metaStr) {
+      ctx.font = metaFont;
+      ctx.fillStyle = cleanTextColor;
+      ctx.shadowColor = lcdShadowColor;
+      ctx.shadowBlur = Math.max(1, Math.round(1.5 * fontScale));
+      ctx.textAlign = 'left';
+      drawFittedText(ctx, metaStr, midX, midY, maxMetaW, 'left');
+    }
+  }
+
+  // Reset shadow for next render cycles
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+}

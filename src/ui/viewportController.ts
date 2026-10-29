@@ -1,7 +1,8 @@
 import { store } from '../state/store';
 import { renderPhotoFrame } from '../renderer/canvasRenderer';
-import { thumbnailSrc, isTauri } from '../types';
+import { thumbnailSrc, isTauri, type PhotoItem } from '../types';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { t } from '../i18n';
 
 export class ViewportController {
   private previewCanvas: HTMLCanvasElement;
@@ -9,6 +10,7 @@ export class ViewportController {
   private viewportEl: HTMLDivElement | null;
   private zoomLevelEl: HTMLSpanElement | null;
   private compareBtn: HTMLButtonElement | null;
+  private onError: (msg: string) => void;
 
   public currentZoom = 1.0;
   public panX = 0;
@@ -17,16 +19,46 @@ export class ViewportController {
   private panStartX = 0;
   private panStartY = 0;
   private isComparing = false;
+  /**
+   * Monotonic compare generation. Bumped by every start/stop so a release
+   * during the on-demand image load can cancel the pending paint instead of
+   * leaving the preview stuck on the unframed original.
+   */
+  private compareSeq = 0;
 
   private previewImageCache: Map<string, HTMLImageElement> = new Map();
   private renderTimer: any = null;
+  /**
+   * Monotonic render generation. Every render pass captures the current token
+   * and aborts after each await if a newer pass has started, so a slow render
+   * can never paint stale state over a newer one.
+   */
+  private renderToken = 0;
+  /**
+   * Composited-frame cache: the last rendered offscreen frame keyed by
+   * photo + full config. Store actions emit render_needed even when nothing
+   * visible changed (photos_changed + render_needed back-to-back, override
+   * toggles, ...), and a cache hit skips the whole renderPhotoFrame pipeline.
+   */
+  private lastFrameKey = '';
+  private lastFrameCanvas: HTMLCanvasElement | null = null;
+  /**
+   * Double-buffered offscreen frames. Re-using two canvases (never the one
+   * lastFrameCanvas points at) avoids both a fresh backing-store allocation per
+   * render and rendering into the frame the cache-hit path may still blit.
+   */
+  private frameBuffers: [HTMLCanvasElement, HTMLCanvasElement] = [
+    document.createElement('canvas'),
+    document.createElement('canvas'),
+  ];
 
-  constructor() {
+  constructor(onError?: (msg: string) => void) {
     this.previewCanvas = document.getElementById('preview-canvas') as HTMLCanvasElement;
     this.canvasContainer = document.getElementById('canvas-container') as HTMLDivElement;
     this.viewportEl = document.getElementById('viewport-area') as HTMLDivElement | null;
     this.zoomLevelEl = document.getElementById('zoom-level') as HTMLSpanElement | null;
     this.compareBtn = document.getElementById('btn-compare-original') as HTMLButtonElement | null;
+    this.onError = onError ?? (() => {});
 
     this.bindEvents();
     window.addEventListener('resize', () => this.applyPreviewFit());
@@ -74,7 +106,7 @@ export class ViewportController {
 
     // Compare button
     if (this.compareBtn) {
-      this.compareBtn.addEventListener('mousedown', () => this.startComparing());
+      this.compareBtn.addEventListener('mousedown', () => void this.startComparing());
       window.addEventListener('mouseup', () => {
         if (this.isComparing) this.stopComparing();
       });
@@ -119,41 +151,110 @@ export class ViewportController {
   }
 
   public triggerRender() {
+    // Throttle, don't debounce: resetting the timer on every event starves the
+    // render for the whole duration of a slider drag. One pending pass at a
+    // time keeps the preview live at ~30fps and always ends on the last value.
+    if (this.renderTimer) return;
+    this.renderTimer = setTimeout(() => {
+      this.renderTimer = null;
+      void this.doRender();
+    }, 30);
+  }
+
+  /** Render immediately, bypassing the throttle (e.g. after compare release). */
+  public renderNow() {
     if (this.renderTimer) clearTimeout(this.renderTimer);
-    this.renderTimer = setTimeout(() => this.doRender(), 30);
+    this.renderTimer = null;
+    void this.doRender();
+  }
+
+  /**
+   * Load (and cache) the preview image for a photo. Resolves to null when the
+   * image cannot be decoded within the timeout.
+   */
+  private loadPreviewImage(photo: PhotoItem): Promise<HTMLImageElement | null> {
+    return new Promise((res) => {
+      const img = new Image();
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        res(ok ? img : null);
+      };
+      img.onload = () => finish(true);
+      img.onerror = () => finish(false);
+      setTimeout(() => finish(false), 10000);
+      img.src = thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined);
+    });
+  }
+
+  private cachePreviewImage(path: string, img: HTMLImageElement) {
+    this.previewImageCache.set(path, img);
+    if (this.previewImageCache.size > 16) {
+      const oldest = this.previewImageCache.keys().next().value;
+      if (oldest !== undefined && oldest !== path) {
+        this.previewImageCache.delete(oldest);
+      }
+    }
   }
 
   public async doRender() {
+    const token = ++this.renderToken;
     const photo = store.getActivePhoto();
     if (!photo) {
       this.clear();
       return;
     }
 
-    this.canvasContainer.style.display = 'flex';
+    this.canvasContainer.hidden = false;
     let img = this.previewImageCache.get(photo.path);
 
     if (!img) {
-      img = new Image();
-      const loaded = await new Promise<boolean>((res) => {
-        img!.onload = () => res(true);
-        img!.onerror = () => res(false);
-        setTimeout(() => res(false), 10000);
-        img!.src = thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined);
-      });
-      if (!loaded) return;
-      this.previewImageCache.set(photo.path, img);
-      if (this.previewImageCache.size > 16) {
-        const oldest = this.previewImageCache.keys().next().value;
-        if (oldest !== undefined && oldest !== photo.path) {
-          this.previewImageCache.delete(oldest);
-        }
+      const loaded = await this.loadPreviewImage(photo);
+      if (token !== this.renderToken) return;
+      if (!loaded) {
+        this.onError(t('无法解码图片'));
+        return;
       }
+      img = loaded;
+      // Caching is safe even for a stale pass: it only saves a future decode.
+      this.cachePreviewImage(photo.path, img);
     }
 
     const config = store.getActiveConfig();
-    await renderPhotoFrame(img, photo.exif, config, this.previewCanvas);
-    this.applyPreviewFit();
+    const frameKey = `${photo.path}|${store.configRevision}`;
+    if (frameKey === this.lastFrameKey && this.lastFrameCanvas) {
+      // Hold-to-compare owns the canvas while it is down; don't paint over it.
+      if (!this.isComparing) this.blitFrame(this.lastFrameCanvas);
+      return;
+    }
+    // Render offscreen and blit atomically: renderPhotoFrame awaits fonts and
+    // logo/model-mark loads before it draws, so a token check only after it
+    // returns cannot undo a draw that a newer pass already superseded.
+    const offscreen =
+      this.lastFrameCanvas === this.frameBuffers[0] ? this.frameBuffers[1] : this.frameBuffers[0];
+    await renderPhotoFrame(img, photo.exif, config, offscreen);
+    if (token !== this.renderToken || this.isComparing) return;
+    this.lastFrameKey = frameKey;
+    this.lastFrameCanvas = offscreen;
+    this.blitFrame(offscreen);
+  }
+
+  private blitFrame(frame: HTMLCanvasElement) {
+    // Assigning width/height reallocates the backing store and a layout read
+    // (applyPreviewFit -> getComputedStyle) forces a style recalc; both are
+    // only needed when the frame dimensions actually change.
+    let resized = false;
+    if (this.previewCanvas.width !== frame.width) {
+      this.previewCanvas.width = frame.width;
+      resized = true;
+    }
+    if (this.previewCanvas.height !== frame.height) {
+      this.previewCanvas.height = frame.height;
+      resized = true;
+    }
+    this.previewCanvas.getContext('2d')?.drawImage(frame, 0, 0);
+    if (resized) this.applyPreviewFit();
   }
 
   public clear() {
@@ -163,15 +264,35 @@ export class ViewportController {
       this.previewCanvas.width = 0;
       this.previewCanvas.height = 0;
     }
-    this.canvasContainer.style.display = 'none';
+    this.canvasContainer.hidden = true;
   }
 
-  public startComparing() {
+  /**
+   * Hold-to-compare: draw the original preview image onto the canvas. If the
+   * image is not cached yet (right after a session restore, or after cache
+   * eviction) it is loaded on demand instead of silently doing nothing.
+   */
+  public async startComparing() {
     const photo = store.getActivePhoto();
     if (!photo) return;
-    const img = this.previewImageCache.get(photo.path);
     const ctx = this.previewCanvas.getContext('2d');
-    if (!img || !ctx) return;
+    if (!ctx) return;
+
+    const seq = ++this.compareSeq;
+    let img = this.previewImageCache.get(photo.path);
+    if (!img) {
+      const loaded = await this.loadPreviewImage(photo);
+      if (seq !== this.compareSeq) return; // released or re-pressed while loading
+      if (!loaded) {
+        this.onError(t('无法解码图片'));
+        return;
+      }
+      img = loaded;
+      this.cachePreviewImage(photo.path, img);
+    }
+    if (seq !== this.compareSeq) return;
+    if (store.getActivePhoto()?.path !== photo.path) return;
+
     this.isComparing = true;
     this.previewCanvas.width = img.naturalWidth || img.width;
     this.previewCanvas.height = img.naturalHeight || img.height;
@@ -179,8 +300,12 @@ export class ViewportController {
   }
 
   public stopComparing() {
+    // Cancel any in-flight compare load unconditionally: a release during the
+    // load used to fall through (isComparing was still false) and the late
+    // load then painted the original with nobody left to release it.
+    this.compareSeq++;
     if (!this.isComparing) return;
     this.isComparing = false;
-    this.doRender();
+    this.renderNow();
   }
 }

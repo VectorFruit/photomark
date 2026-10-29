@@ -2,16 +2,14 @@ import { store, FxIntensity } from '../state/store';
 
 export class AmbientController {
   private dominantColorCache: Map<string, [number, number, number]> = new Map();
-  private isPaused = false;
-  private pointerGlowEl: HTMLDivElement | null;
 
   constructor() {
-    this.pointerGlowEl = document.getElementById('pointer-glow') as HTMLDivElement | null;
     this.applyTheme(store.currentTheme);
     this.applyPalette(store.currentPalette);
     this.applyFxIntensity(store.currentFx);
     this.applyPhotoLight(store.photoLightEnabled);
     this.bindEvents();
+    this.bindVisibilityPause();
   }
 
   public bindEvents() {
@@ -63,11 +61,16 @@ export class AmbientController {
       this.applyPhotoLight(chkPhotoLight.checked);
     });
 
-    // Pointer Glow
-    window.addEventListener('pointermove', (e) => {
-      if (!this.pointerGlowEl || this.isPaused) return;
-      this.pointerGlowEl.style.transform = `translate3d(${e.clientX - 170}px, ${e.clientY - 170}px, 0)`;
-    }, { passive: true });
+    // Follow OS light/dark changes live while "follow system" is selected
+    const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = () => {
+      if (store.currentTheme === 'system') this.applyTheme('system');
+    };
+    if (typeof darkQuery.addEventListener === 'function') {
+      darkQuery.addEventListener('change', onSystemThemeChange);
+    } else if (typeof (darkQuery as any).addListener === 'function') {
+      (darkQuery as any).addListener(onSystemThemeChange);
+    }
   }
 
   public resolveTheme(theme: 'dark' | 'light' | 'system'): 'dark' | 'light' {
@@ -75,6 +78,20 @@ export class AmbientController {
       return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     return theme;
+  }
+
+  /**
+   * Freeze any ambient animation while the window is hidden or unfocused via
+   * the body.fx-paused CSS hook, so a backgrounded window costs nothing.
+   */
+  private bindVisibilityPause() {
+    const update = () => {
+      document.body.classList.toggle('fx-paused', document.hidden || !document.hasFocus());
+    };
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('blur', update);
+    window.addEventListener('focus', update);
+    update();
   }
 
   public applyTheme(theme: 'dark' | 'light' | 'system') {
@@ -114,6 +131,14 @@ export class AmbientController {
     if (this.dominantColorCache.has(key)) {
       const [r, g, b] = this.dominantColorCache.get(key)!;
       this.setAmbientPhotoColor(r, g, b);
+      return;
+    }
+
+    // drawImage on a not-yet-decoded image is a silent no-op: the probe would
+    // read all zeros and cache pure black forever, dimming the ambient glow
+    // for every later event. Wait for the decode, then sample.
+    if (!img.complete || img.naturalWidth === 0) {
+      img.addEventListener('load', () => this.updatePhotoDominantColor(img, key), { once: true });
       return;
     }
 

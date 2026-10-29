@@ -9,12 +9,11 @@
   </head>
 
   <body>
-    <!-- Ambient Immersive Light Backdrop -->
+    <!-- Ambient backdrop: static palette/photo-tinted light field (no animation) -->
     <div id="ambient-lights" aria-hidden="true">
       <div class="ambient-orb ambient-orb-a"></div>
       <div class="ambient-orb ambient-orb-b"></div>
       <div class="ambient-orb ambient-orb-c"></div>
-      <div id="pointer-glow" aria-hidden="true"></div>
     </div>
 
     <!-- App Header -->
@@ -25,28 +24,10 @@
       </div>
 
       <div class="header-actions">
-        <select id="select-language" class="scale-select" title="语言 / Language">
+        <select id="select-language" class="header-select" title="语言 / Language" aria-label="语言">
           <option value="zh">中文</option>
           <option value="en">English</option>
         </select>
-
-        <!-- UI Scale Toolbar -->
-        <div class="ui-scale-group" title="调节界面整体缩放比例">
-          <span class="scale-label">UI 缩放:</span>
-          <button id="btn-ui-scale-down" class="tool-btn-sm" title="缩小界面">-</button>
-          <select id="select-ui-scale" class="scale-select">
-            <option value="0.8">80%</option>
-            <option value="0.85">85%</option>
-            <option value="0.9">90%</option>
-            <option value="1" selected>100% (默认)</option>
-            <option value="1.1">110%</option>
-            <option value="1.2">120%</option>
-            <option value="1.3">130%</option>
-            <option value="1.4">140%</option>
-            <option value="1.5">150%</option>
-          </select>
-          <button id="btn-ui-scale-up" class="tool-btn-sm" title="放大界面">+</button>
-        </div>
 
         <div class="theme-toggle" id="theme-toggle" role="radiogroup" aria-label="主题模式" title="切换浅色/深色/跟随系统模式">
           <button class="theme-option" role="radio" data-theme-option="light" title="浅色模式" aria-label="浅色模式">
@@ -70,10 +51,11 @@
             <span>系统</span>
           </button>
         </div>
-        <button id="btn-import-photos" class="btn btn-secondary">
-          <span>+ 添加照片</span>
+
+        <button id="btn-import-photos" class="btn btn-secondary" data-icon="image-plus">
+          <span>添加照片</span>
         </button>
-        <button id="btn-export-current" class="btn btn-primary">
+        <button id="btn-export-current" class="btn btn-primary" data-icon="download">
           <span>导出当前照片</span>
         </button>
       </div>
@@ -85,48 +67,56 @@
       <aside class="sidebar-left">
         <div class="section-header">
           <span>照片列表 (<span id="photo-count">0</span>)</span>
-          <span style="display: flex; gap: 8px; align-items: center">
-            <button id="btn-collapse-left" class="photo-remove" title="收起列表">«</button>
-            <button id="btn-clear-all" class="photo-remove" title="清空列表">清空</button>
+          <span class="section-actions">
+            <button id="btn-collapse-left" class="icon-btn" data-icon="chevrons-left" title="收起列表" aria-label="收起列表"></button>
+            <button id="btn-clear-all" class="btn btn-ghost btn-sm" data-icon="trash">
+              <span>清空</span>
+            </button>
           </span>
         </div>
 
-        <div id="photo-list" class="photo-list">
-          <!-- Populated by main.ts -->
+        <div id="photo-list" class="photo-list" data-i18n-skip>
+          <!-- Populated by photoListController -->
         </div>
 
-        <div id="empty-queue" class="empty-queue">
+        <div id="empty-queue" class="empty-queue" hidden>
           <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path>
           </svg>
-          <div style="font-size: 13px; font-weight: 500">拖入照片或点击导入</div>
-          <div style="font-size: 11px">支持 JPG, JPEG, PNG, WebP, TIFF</div>
+          <div class="empty-title">拖入照片或点击导入</div>
+          <div class="empty-sub">支持 JPG, JPEG, PNG, WebP, TIFF</div>
         </div>
       </aside>
 
       <!-- Center: Viewport / Canvas Stage -->
       <main class="stage">
         <div class="stage-toolbar">
-          <button id="btn-zoom-out" class="tool-btn" title="缩小">-</button>
-          <span id="zoom-level" style="font-size: 11px; font-weight: 600; min-width: 38px; text-align: center">100%</span>
-          <button id="btn-zoom-in" class="tool-btn" title="放大">+</button>
-          <button id="btn-zoom-fit" class="tool-btn" title="适应屏幕">适应</button>
-          <button id="btn-compare-original" class="tool-btn" title="按住查看原图">👁 原图</button>
-          <button id="btn-shortcuts" class="tool-btn" title="快捷键">⌨</button>
+          <button id="btn-zoom-out" class="tool-btn" data-icon="minus" title="缩小" aria-label="缩小"></button>
+          <span id="zoom-level" class="zoom-level">100%</span>
+          <button id="btn-zoom-in" class="tool-btn" data-icon="plus" title="放大" aria-label="放大"></button>
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <button id="btn-zoom-fit" class="tool-btn" data-icon="maximize" title="适应屏幕">
+            <span>适应</span>
+          </button>
+          <button id="btn-compare-original" class="tool-btn" data-icon="eye" title="按住查看原图">
+            <span>原图</span>
+          </button>
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <button id="btn-shortcuts" class="tool-btn" data-icon="keyboard" title="快捷键" aria-label="快捷键"></button>
         </div>
 
         <div class="viewport" id="viewport-area">
           <div class="canvas-container" id="canvas-container">
             <canvas id="preview-canvas"></canvas>
           </div>
-          <button id="btn-prev-photo" class="stage-nav prev" title="上一张 (←)" style="display: none">‹</button>
-          <button id="btn-next-photo" class="stage-nav next" title="下一张 (→)" style="display: none">›</button>
+          <button id="btn-prev-photo" class="stage-nav prev" data-icon="chevron-left" title="上一张 (←)" aria-label="上一张" hidden></button>
+          <button id="btn-next-photo" class="stage-nav next" data-icon="chevron-right" title="下一张 (→)" aria-label="下一张" hidden></button>
         </div>
 
-        <button id="btn-restore-left" class="sidebar-restore left" title="展开照片列表" style="display: none">»</button>
-        <button id="btn-restore-right" class="sidebar-restore right" title="展开设置面板" style="display: none">«</button>
+        <button id="btn-restore-left" class="sidebar-restore left" data-icon="chevrons-right" title="展开照片列表" aria-label="展开照片列表" hidden></button>
+        <button id="btn-restore-right" class="sidebar-restore right" data-icon="chevrons-left" title="展开设置面板" aria-label="展开设置面板" hidden></button>
 
-        <div class="drop-overlay" aria-hidden="true">
+        <div class="drop-overlay" aria-hidden="true" hidden>
           <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3v12m0 0 4-4m-4 4-4-4"></path>
             <path d="M3 15v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"></path>
@@ -141,42 +131,25 @@
         <!-- Header with Reset All -->
         <div class="inspector-header">
           <span class="inspector-title">相框与参数配置</span>
-          <span style="display: flex; gap: 10px; align-items: center">
-            <button id="btn-collapse-right" class="btn-reset-text" title="收起面板">»</button>
-            <button id="btn-reset-all" class="btn-reset-text" title="恢复所有参数为默认配置">
-              ↺ 重置全部参数
+          <span class="section-actions">
+            <button id="btn-collapse-right" class="icon-btn" data-icon="chevrons-right" title="收起面板" aria-label="收起面板"></button>
+            <button id="btn-reset-all" class="btn btn-ghost btn-sm" data-icon="rotate-ccw">
+              <span>重置全部参数</span>
             </button>
           </span>
         </div>
 
         <!-- Per-Photo Tuning Switch -->
-        <div class="control-row" style="margin: 4px 14px 10px 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.08));">
-          <span class="control-label" style="font-size: 12px; font-weight: 600;">仅对当前照片生效</span>
+        <div class="control-row override-row">
+          <span class="control-label">仅对当前照片生效</span>
           <input type="checkbox" id="cfg-per-photo-override" title="开启后此照片将拥有独立相框与水印配置" />
-        </div>
-
-        <!-- 0. Presets -->
-        <div class="settings-group">
-          <div class="group-title">预设</div>
-          <div class="preset-grid" id="preset-grid"></div>
-          <div class="preset-save-row" id="preset-save-row" style="display: none">
-            <input type="text" id="preset-name-input" placeholder="预设名称" maxlength="24" />
-            <button id="btn-preset-save-confirm" class="btn btn-secondary">保存</button>
-            <button id="btn-preset-save-cancel" class="btn btn-secondary">取消</button>
-          </div>
-          <div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
-            <button id="btn-preset-save" class="btn-reset-text">＋ 保存当前为预设</button>
-            <button id="btn-preset-export" class="btn-reset-text">⤓ 导出预设</button>
-            <button id="btn-preset-import" class="btn-reset-text">⤒ 导入预设</button>
-            <input type="file" id="preset-file-input" accept=".json" style="display: none" />
-          </div>
         </div>
 
         <!-- 1. Frame Template -->
         <div class="settings-group">
           <div class="group-title">相框模板</div>
           <div class="template-grid">
-            <div class="template-card active" data-template="bottom_bar">
+            <button type="button" class="template-card active" data-template="bottom_bar">
               <svg class="template-preview" viewBox="0 0 120 80" aria-hidden="true">
                 <rect x="12" y="8" width="96" height="44" fill="currentColor" opacity="0.30" />
                 <rect x="12" y="8" width="96" height="44" fill="none" stroke="currentColor" opacity="0.25" />
@@ -186,8 +159,8 @@
                 <rect x="88" y="66" width="14" height="2.5" fill="currentColor" opacity="0.35" />
               </svg>
               <span>经典底栏</span>
-            </div>
-            <div class="template-card" data-template="border">
+            </button>
+            <button type="button" class="template-card" data-template="border">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="currentColor" opacity="0.06" />
                 <rect x="3" y="3" width="114" height="76" fill="currentColor" opacity="0.30" />
@@ -196,8 +169,8 @@
                 <rect x="46" y="81.2" width="34" height="1.8" fill="currentColor" opacity="0.35" />
               </svg>
               <span>画廊相框</span>
-            </div>
-            <div class="template-card" data-template="polaroid">
+            </button>
+            <button type="button" class="template-card" data-template="polaroid">
               <svg class="template-preview" viewBox="0 0 120 95" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="95" fill="currentColor" opacity="0.08" />
                 <rect x="6" y="6" width="108" height="72" fill="currentColor" opacity="0.30" />
@@ -208,8 +181,8 @@
                 <rect x="88" y="86" width="24" height="2" fill="currentColor" opacity="0.3" />
               </svg>
               <span>拍立得即显</span>
-            </div>
-            <div class="template-card" data-template="minimal_badge">
+            </button>
+            <button type="button" class="template-card" data-template="minimal_badge">
               <svg class="template-preview" viewBox="0 0 120 80" aria-hidden="true">
                 <rect x="10" y="6" width="100" height="68" fill="currentColor" opacity="0.30" />
                 <rect x="52" y="58" width="54" height="14" rx="7" fill="currentColor" opacity="0.5" />
@@ -217,8 +190,8 @@
                 <rect x="82" y="63" width="18" height="2.5" fill="#ffffff" opacity="0.6" />
               </svg>
               <span>极简微章</span>
-            </div>
-            <div class="template-card" data-template="center_brand">
+            </button>
+            <button type="button" class="template-card" data-template="center_brand">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="currentColor" opacity="0.06" />
                 <rect x="8" y="6" width="104" height="58" fill="currentColor" opacity="0.30" />
@@ -230,8 +203,8 @@
                 <rect x="36" y="80" width="48" height="1.5" fill="currentColor" opacity="0.35" />
               </svg>
               <span>居中大标</span>
-            </div>
-            <div class="template-card" data-template="cinematic">
+            </button>
+            <button type="button" class="template-card" data-template="cinematic">
               <svg class="template-preview" viewBox="0 0 120 80" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="80" fill="#09090b" />
                 <rect x="0" y="14" width="120" height="52" fill="currentColor" opacity="0.35" />
@@ -246,8 +219,8 @@
                 <rect x="76" y="72" width="36" height="2" fill="#ffffff" opacity="0.45" />
               </svg>
               <span>电影宽银幕</span>
-            </div>
-            <div class="template-card" data-template="film_roll">
+            </button>
+            <button type="button" class="template-card" data-template="film_roll">
               <svg class="template-preview" viewBox="0 0 120 80" aria-hidden="true">
                 <defs>
                   <radialGradient id="filmroll-leak" cx="0.86" cy="0" r="0.9">
@@ -294,8 +267,8 @@
                 <rect x="92" y="70.5" width="20" height="1.6" fill="#f59e0b" opacity="0.8" />
               </svg>
               <span>复古胶卷</span>
-            </div>
-            <div class="template-card" data-template="medium_format">
+            </button>
+            <button type="button" class="template-card" data-template="medium_format">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="#0c0d10" />
                 <rect x="18" y="10" width="84" height="54" fill="currentColor" opacity="0.30" />
@@ -311,8 +284,8 @@
                 <rect x="80" y="78" width="22" height="1.5" fill="#ffffff" opacity="0.4" />
               </svg>
               <span>中画幅胶片</span>
-            </div>
-            <div class="template-card" data-template="museum_matte">
+            </button>
+            <button type="button" class="template-card" data-template="museum_matte">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="#f5f4ef" />
                 <rect x="14" y="8" width="92" height="52" fill="currentColor" opacity="0.25" />
@@ -326,8 +299,8 @@
                 <rect x="68" y="74" width="36" height="1.6" fill="currentColor" opacity="0.4" />
               </svg>
               <span>画廊典藏展签</span>
-            </div>
-            <div class="template-card" data-template="street_split">
+            </button>
+            <button type="button" class="template-card" data-template="street_split">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="currentColor" opacity="0.05" />
                 <rect x="8" y="6" width="104" height="50" fill="currentColor" opacity="0.30" />
@@ -345,8 +318,8 @@
                 <rect x="88" y="72" width="20" height="2" fill="currentColor" opacity="0.5" />
               </svg>
               <span>现代街拍配方卡</span>
-            </div>
-            <div class="template-card" data-template="slide_mount">
+            </button>
+            <button type="button" class="template-card" data-template="slide_mount">
               <svg class="template-preview" viewBox="0 0 120 86" aria-hidden="true">
                 <rect x="0" y="0" width="120" height="86" fill="#f0ece3" />
                 <rect x="4" y="4" width="112" height="78" fill="none" stroke="#000000" stroke-width="0.8" opacity="0.15" />
@@ -363,7 +336,41 @@
                 <rect x="80" y="73" width="22" height="1.5" fill="#777777" />
               </svg>
               <span>反转片幻灯夹</span>
-            </div>
+            </button>
+            <button type="button" class="template-card" data-template="viewfinder">
+              <svg class="template-preview" viewBox="0 0 120 80" aria-hidden="true">
+                <rect x="0" y="0" width="120" height="80" fill="#08080a" />
+                <rect x="0" y="0" width="120" height="60" fill="currentColor" opacity="0.30" />
+                <!-- Focusing screen grid at 1/6, 1/2, 5/6 -->
+                <path d="M 20 0 L 20 60 M 100 0 L 100 60 M 0 10 L 120 10 M 0 50 L 120 50 M 60 0 L 60 26 M 60 34 L 60 60 M 0 30 L 56 30 M 64 30 L 120 30" stroke="#ffffff" stroke-width="0.5" opacity="0.32" fill="none" />
+                <!-- Metering circle: top & bottom arcs -->
+                <path d="M 48.7 18.7 A 16 16 0 0 1 71.3 18.7 M 48.7 41.3 A 16 16 0 0 1 71.3 41.3" stroke="#ffffff" stroke-width="0.7" opacity="0.5" fill="none" />
+                <!-- Left/right AF brackets -->
+                <path d="M 33.6 18 L 16.6 18 Q 13.2 18 13.2 21.4 L 13.2 38.6 Q 13.2 42 16.6 42 L 33.6 42" stroke="#ffffff" stroke-width="0.7" opacity="0.5" fill="none" />
+                <path d="M 86.4 18 L 103.4 18 Q 106.8 18 106.8 21.4 L 106.8 38.6 Q 106.8 42 103.4 42 L 86.4 42" stroke="#ffffff" stroke-width="0.7" opacity="0.5" fill="none" />
+                <!-- Center AF frame -->
+                <rect x="57" y="27" width="6" height="6" rx="1" fill="none" stroke="#ffffff" stroke-width="0.7" opacity="0.55" />
+                <!-- Dividing bezel groove -->
+                <line x1="0" y1="60" x2="120" y2="60" stroke="#000000" stroke-width="1.5" />
+                <line x1="0" y1="60.5" x2="120" y2="60.5" stroke="#ffffff" stroke-width="0.5" opacity="0.15" />
+                <!-- Bottom Viewfinder LCD readout -->
+                <rect x="0" y="61" width="120" height="19" fill="#000000" />
+                <!-- Left: shutter + underlined aperture -->
+                <rect x="7" y="68.6" width="10" height="2.6" fill="#9ef01a" rx="0.3" />
+                <rect x="21" y="68.6" width="15" height="2.6" fill="#9ef01a" rx="0.3" />
+                <rect x="21" y="72" width="15" height="0.8" fill="#9ef01a" />
+                <!-- Middle: watermark extras -->
+                <rect x="48" y="69" width="24" height="1.8" fill="#8fe47a" opacity="0.8" rx="0.3" />
+                <!-- Right: stacked ISO/AUTO tag + ISO value + flash icons -->
+                <rect x="78" y="67.2" width="4.2" height="1.1" fill="#9ef01a" opacity="0.85" rx="0.2" />
+                <rect x="78" y="69.9" width="4.2" height="1.1" fill="#9ef01a" opacity="0.85" rx="0.2" />
+                <rect x="83.6" y="68.6" width="13" height="2.6" fill="#9ef01a" rx="0.3" />
+                <polygon points="103.5,67.4 101.2,70.6 102.8,70.6 102,72.9 104.6,69.7 103,69.7" fill="#9ef01a" />
+                <rect x="106" y="67.3" width="7" height="5.4" rx="1.2" fill="none" stroke="#9ef01a" stroke-width="0.7" />
+                <text x="109.5" y="71" font-size="3.6" text-anchor="middle" fill="#9ef01a" font-family="sans-serif" font-weight="700">?</text>
+              </svg>
+              <span>单反取景器</span>
+            </button>
           </div>
         </div>
 
@@ -371,22 +378,22 @@
         <div class="settings-group">
           <div class="group-title">相框背景</div>
           <div class="bg-type-grid">
-            <div class="bg-type-btn active" data-bg="white">纯白相框</div>
-            <div class="bg-type-btn" data-bg="dark">深黑相框</div>
-            <div class="bg-type-btn" data-bg="frosted_blur">毛玻璃虚化</div>
-            <div class="bg-type-btn" data-bg="custom">自定义颜色</div>
+            <button type="button" class="bg-type-btn active" data-bg="white">纯白相框</button>
+            <button type="button" class="bg-type-btn" data-bg="dark">深黑相框</button>
+            <button type="button" class="bg-type-btn" data-bg="frosted_blur">毛玻璃虚化</button>
+            <button type="button" class="bg-type-btn" data-bg="custom">自定义颜色</button>
           </div>
 
           <!-- Frosted Blur Slider -->
-          <div class="control-block" id="row-blur-intensity" style="display: none; margin-top: 10px">
+          <div class="control-block" id="row-blur-intensity" hidden>
             <div class="control-row">
-              <span class="control-label">毛玻璃模糊强度 <span class="val-badge" id="val-blur-intensity">60</span></span>
-              <button class="btn-reset-single" data-reset="blur-intensity" title="恢复默认模糊度">↺</button>
+              <span class="control-label">毛玻璃模糊强度 <span class="val-badge" id="val-blur-intensity">50</span></span>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="blur-intensity" title="恢复默认模糊度" aria-label="恢复默认模糊度"></button>
             </div>
-            <input type="range" id="cfg-blur-intensity" min="15" max="150" value="60" />
+            <input type="range" id="cfg-blur-intensity" min="0" max="100" value="50" />
           </div>
 
-          <div class="control-row" id="custom-color-row" style="display: none; margin-top: 8px">
+          <div class="control-row" id="custom-color-row" hidden>
             <span class="control-label">自定义背景色</span>
             <input type="color" id="cfg-custom-color" value="#ffffff" />
           </div>
@@ -401,9 +408,9 @@
               <span class="control-label">光感强度</span>
             </div>
             <div class="fx-seg" id="fx-intensity-seg">
-              <button class="fx-btn" data-fx="strong">强</button>
-              <button class="fx-btn active" data-fx="balanced">均衡</button>
-              <button class="fx-btn" data-fx="weak">弱</button>
+              <button type="button" class="fx-btn" data-fx="strong">强</button>
+              <button type="button" class="fx-btn active" data-fx="balanced">均衡</button>
+              <button type="button" class="fx-btn" data-fx="weak">弱</button>
             </div>
           </div>
 
@@ -412,11 +419,11 @@
               <span class="control-label">主题色</span>
             </div>
             <div class="palette-row" id="palette-row">
-              <button class="swatch active" data-palette="amber" title="琥珀金" aria-label="琥珀金" style="background: linear-gradient(135deg, #dcb979, #a3711b)"></button>
-              <button class="swatch" data-palette="sunset" title="曙光橙" aria-label="曙光橙" style="background: linear-gradient(135deg, #e8a06a, #a05a28)"></button>
-              <button class="swatch" data-palette="celadon" title="青瓷绿" aria-label="青瓷绿" style="background: linear-gradient(135deg, #93ceae, #35745a)"></button>
-              <button class="swatch" data-palette="peakblue" title="远峰蓝" aria-label="远峰蓝" style="background: linear-gradient(135deg, #93bcec, #33619e)"></button>
-              <button class="swatch" data-palette="crimson" title="绯红" aria-label="绯红" style="background: linear-gradient(135deg, #e2919a, #9c3a46)"></button>
+              <button type="button" class="swatch swatch-amber active" data-palette="amber" title="琥珀金" aria-label="琥珀金"></button>
+              <button type="button" class="swatch swatch-sunset" data-palette="sunset" title="曙光橙" aria-label="曙光橙"></button>
+              <button type="button" class="swatch swatch-celadon" data-palette="celadon" title="青瓷绿" aria-label="青瓷绿"></button>
+              <button type="button" class="swatch swatch-peakblue" data-palette="peakblue" title="远峰蓝" aria-label="远峰蓝"></button>
+              <button type="button" class="swatch swatch-crimson" data-palette="crimson" title="绯红" aria-label="绯红"></button>
             </div>
           </div>
 
@@ -427,7 +434,7 @@
         </div>
 
         <!-- 3. Logo & Brand -->
-        <div class="settings-group">
+        <div class="settings-group" id="group-brand-logo" data-tpl="*" data-tpl-except="minimal_badge">
           <div class="group-title">相机与品牌 Logo</div>
           <div class="control-row">
             <span class="control-label">显示品牌 Logo</span>
@@ -436,7 +443,7 @@
 
           <div class="control-row">
             <span class="control-label">品牌图标</span>
-            <select id="cfg-brand-logo" style="width: 140px">
+            <select id="cfg-brand-logo">
               <option value="auto">自动识别 (EXIF)</option>
               <option value="custom">自定义印章 / Logo</option>
               <option value="sony">SONY 索尼</option>
@@ -454,11 +461,22 @@
           </div>
 
           <!-- Custom Logo Upload Row -->
-          <div class="control-row" id="row-custom-logo" style="display: none; margin-top: 8px; align-items: center; gap: 8px;">
-            <button id="btn-upload-logo" class="btn btn-secondary" style="flex: 1; padding: 4px 8px; font-size: 12px;">上传印章/Logo</button>
-            <img id="custom-logo-thumb" style="height: 26px; max-width: 50px; object-fit: contain; border-radius: 4px; background: rgba(0,0,0,0.1); display: none;" />
-            <button id="btn-clear-custom-logo" class="photo-remove" title="清除自定义印章">✕</button>
-            <input type="file" id="input-custom-logo-file" accept="image/png,image/svg+xml,image/jpeg" style="display: none" />
+          <div class="control-row" id="row-custom-logo" hidden>
+            <button id="btn-upload-logo" class="btn btn-secondary btn-sm">
+              <span>上传印章/Logo</span>
+            </button>
+            <img id="custom-logo-thumb" alt="" hidden />
+            <button id="btn-clear-custom-logo" class="icon-btn" data-icon="x" title="清除自定义印章" aria-label="清除自定义印章"></button>
+            <input type="file" id="input-custom-logo-file" accept="image/png,image/svg+xml,image/jpeg" hidden />
+          </div>
+
+          <!-- Logo Size Slider -->
+          <div class="control-block" id="block-logo-size">
+            <div class="control-row">
+              <span class="control-label">Logo 大小 <span class="val-badge" id="val-logo-size">100%</span></span>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="logo-size" title="恢复默认 Logo 大小" aria-label="恢复默认 Logo 大小"></button>
+            </div>
+            <input type="range" id="cfg-logo-size" min="50" max="200" value="100" />
           </div>
         </div>
 
@@ -472,67 +490,75 @@
             <label class="checkbox-item"><input type="checkbox" id="cfg-show-date" checked /> 拍摄日期</label>
           </div>
 
-          <div class="control-row" style="margin-top: 8px">
+          <div class="control-row">
             <span class="control-label">焦距显示方式</span>
-            <select id="cfg-focal-mode" style="width: 145px">
+            <select id="cfg-focal-mode">
               <option value="physical" selected>镜头实际物理焦距 (默认)</option>
               <option value="equiv35mm">35mm 等效焦距</option>
               <option value="both">两者同时显示 (实际+等效)</option>
             </select>
           </div>
 
-          <div class="control-row" style="margin-top: 6px">
-            <span class="control-label">胶片模拟 / 配方标签</span>
+          <div class="control-block" id="block-film-sim" data-tpl="center_brand,cinematic,film_roll,medium_format,street_split,slide_mount">
+            <div class="control-row">
+              <span class="control-label">胶片模拟 / 配方标签</span>
+            </div>
+            <input type="text" id="cfg-film-sim" placeholder="例如: Classic Chrome / Portra 400" />
           </div>
-          <input type="text" id="cfg-film-sim" placeholder="例如: Classic Chrome / Portra 400" />
 
-          <div class="control-row" style="margin-top: 6px">
+          <div class="control-row">
             <span class="control-label">自定义签名 / 备注</span>
           </div>
           <input type="text" id="cfg-custom-note" placeholder="例如: Photo by Alex" />
         </div>
 
         <!-- 4b. Decorative markings (cinematic / film_roll only) -->
-        <div class="settings-group" id="group-decor" style="display: none">
+        <div class="settings-group" id="group-decor" data-tpl-group hidden>
           <div class="group-title">装饰元素</div>
 
-          <div class="control-block" id="block-decor-cine" style="display: none">
+          <div class="control-block" id="block-decor-cine" data-tpl="cinematic" hidden>
             <div class="control-row">
               <span class="control-label">帧率 / 快门装饰</span>
-              <button class="btn-reset-single" data-reset="cineMetaText" title="恢复默认帧率装饰">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="cineMetaText" title="恢复默认帧率装饰" aria-label="恢复默认帧率装饰"></button>
             </div>
             <input type="text" id="cfg-cine-meta" placeholder="例如: 180.0° · 24 FPS(留空隐藏)" />
-            <div class="checkbox-group" style="margin-top: 8px">
+            <div class="checkbox-group">
               <label class="checkbox-item"><input type="checkbox" id="cfg-show-soundtrack" checked /> 光学声轨波形</label>
               <label class="checkbox-item"><input type="checkbox" id="cfg-show-grain" checked /> 胶片颗粒</label>
             </div>
           </div>
 
-          <div class="control-block" id="block-decor-film" style="display: none">
+          <div class="control-block" id="block-decor-frame-no" data-tpl="film_roll,medium_format,slide_mount" hidden>
             <div class="control-row">
               <span class="control-label">帧号</span>
-              <button class="btn-reset-single" data-reset="filmFrameNo" title="恢复默认帧号">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="filmFrameNo" title="恢复默认帧号" aria-label="恢复默认帧号"></button>
             </div>
             <input type="text" id="cfg-film-frame-no" placeholder="例如: 24A(留空隐藏)" />
+          </div>
 
-            <div class="control-row" style="margin-top: 6px">
+          <div class="control-block" id="block-decor-exp" data-tpl="film_roll,medium_format" hidden>
+            <div class="control-row">
               <span class="control-label">张数计数</span>
-              <button class="btn-reset-single" data-reset="filmExp" title="恢复默认张数计数">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="filmExp" title="恢复默认张数计数" aria-label="恢复默认张数计数"></button>
             </div>
             <input type="text" id="cfg-film-exp" placeholder="例如: 24 · EXP 36(留空显示真实 ISO)" />
+          </div>
 
-            <div class="control-row" style="margin-top: 6px">
+          <div class="control-block" id="block-decor-code" data-tpl="film_roll" hidden>
+            <div class="control-row">
               <span class="control-label">胶卷编号</span>
-              <button class="btn-reset-single" data-reset="filmCode" title="恢复默认胶卷编号">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="filmCode" title="恢复默认胶卷编号" aria-label="恢复默认胶卷编号"></button>
             </div>
             <input type="text" id="cfg-film-code" placeholder="例如: 5063(留空隐藏)" />
+          </div>
 
-            <div class="checkbox-group" style="margin-top: 8px">
-              <label class="checkbox-item"><input type="checkbox" id="cfg-show-dx-barcode" checked /> DX 条形码</label>
-              <label class="checkbox-item"><input type="checkbox" id="cfg-show-neighbor-frames" checked /> 相邻画格</label>
-              <label class="checkbox-item"><input type="checkbox" id="cfg-show-light-leak" checked /> 漏光效果</label>
-              <label class="checkbox-item"><input type="checkbox" id="cfg-show-date-stamp" checked /> 日期压印</label>
-            </div>
+          <div class="checkbox-group" id="block-decor-flags" data-tpl-group>
+            <label class="checkbox-item" data-tpl="film_roll" hidden><input type="checkbox" id="cfg-show-dx-barcode" checked /> DX 条形码</label>
+            <label class="checkbox-item" data-tpl="film_roll" hidden><input type="checkbox" id="cfg-show-neighbor-frames" checked /> 相邻画格</label>
+            <label class="checkbox-item" data-tpl="film_roll" hidden><input type="checkbox" id="cfg-show-light-leak" checked /> 漏光效果</label>
+            <label class="checkbox-item" data-tpl="film_roll,medium_format" hidden><input type="checkbox" id="cfg-show-date-stamp" checked /> 日期压印</label>
+            <label class="checkbox-item" data-tpl="viewfinder" hidden><input type="checkbox" id="cfg-show-af-brackets" /> 对焦屏标线（AF 括号、测光圆弧与中心对焦框）</label>
+            <label class="checkbox-item" data-tpl="viewfinder" hidden><input type="checkbox" id="cfg-show-viewfinder-grid" /> 取景构图网格（OVF 网格线）</label>
           </div>
         </div>
 
@@ -540,86 +566,99 @@
         <div class="settings-group">
           <div class="group-title">相框细节微调</div>
 
-          <div class="control-block">
+          <div class="control-block" id="block-font-family" data-tpl="*" data-tpl-except="film_roll,slide_mount">
             <div class="control-row">
               <span class="control-label">字体</span>
             </div>
-            <select id="cfg-font-family" style="width: 100%">
+            <select id="cfg-font-family">
               <option value="Noto Sans SC" selected>思源黑体 Noto Sans SC</option>
               <option value="Noto Serif SC">思源宋体 Noto Serif SC</option>
               <option value="Brass Mono">Brass Mono（等宽）</option>
+              <option value="DSEG7 Classic">DSEG7 LCD（数码管）</option>
             </select>
-            <div class="export-note">前三种为内置字体，其余来自系统。</div>
+            <div class="export-note">前四种为内置字体，其余来自系统。</div>
           </div>
 
-          <!-- Padding Slider (classic bottom bar / gallery border only) -->
-          <div class="control-block" id="block-padding">
+          <!-- Viewfinder LCD Color -->
+          <div class="control-block" id="block-viewfinder-color" data-tpl="viewfinder" hidden>
+            <div class="control-row">
+              <span class="control-label">数码管颜色</span>
+            </div>
+            <select id="cfg-viewfinder-color">
+              <option value="green" selected>数码管绿</option>
+              <option value="orange">数码管橙</option>
+            </select>
+          </div>
+
+          <!-- Padding Slider -->
+          <div class="control-block" id="block-padding" data-tpl="bottom_bar,border,center_brand,medium_format,museum_matte,street_split,slide_mount" hidden>
             <div class="control-row">
               <span class="control-label">边距留白 <span class="val-badge" id="val-padding">4%</span></span>
-              <button class="btn-reset-single" data-reset="padding" title="恢复默认边距">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="padding" title="恢复默认边距" aria-label="恢复默认边距"></button>
             </div>
             <input type="range" id="cfg-padding" min="2" max="15" value="4" />
           </div>
 
-          <!-- Bottom Bar Height Slider (classic bottom bar only) -->
-          <div class="control-block" id="block-bar-height">
+          <!-- Bottom Bar Height Slider -->
+          <div class="control-block" id="block-bar-height" data-tpl="bottom_bar,center_brand,cinematic,street_split,viewfinder" hidden>
             <div class="control-row">
               <span class="control-label">底栏高度 <span class="val-badge" id="val-bar-height">12%</span></span>
-              <button class="btn-reset-single" data-reset="bar-height" title="恢复默认底栏高度">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="bar-height" title="恢复默认底栏高度" aria-label="恢复默认底栏高度"></button>
             </div>
             <input type="range" id="cfg-bar-height" min="8" max="25" value="12" />
-            <div class="export-note">仅经典底栏模板使用此项。</div>
+            <div class="export-note">仅带底栏 / 标题条的模板使用此项。</div>
           </div>
 
           <!-- Font Scale Slider -->
           <div class="control-block">
             <div class="control-row">
               <span class="control-label">字体大小 <span class="val-badge" id="val-font-scale">100%</span></span>
-              <button class="btn-reset-single" data-reset="font-scale" title="恢复默认字号">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="font-scale" title="恢复默认字号" aria-label="恢复默认字号"></button>
             </div>
             <input type="range" id="cfg-font-scale" min="80" max="150" value="100" />
           </div>
+
           <!-- Main Font Weight Slider -->
-          <div class="control-block">
+          <div class="control-block" id="block-font-weight" data-tpl="bottom_bar,border,polaroid,minimal_badge,center_brand,viewfinder" hidden>
             <div class="control-row">
               <span class="control-label">主字体粗细 <span class="val-badge" id="val-font-weight">500</span></span>
-              <button class="btn-reset-single" data-reset="font-weight" title="恢复默认主字体粗细">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="font-weight" title="恢复默认主字体粗细" aria-label="恢复默认主字体粗细"></button>
             </div>
             <input type="range" id="cfg-font-weight" min="300" max="800" step="100" value="500" />
           </div>
 
           <!-- Secondary Font Weight Slider -->
-          <div class="control-block">
+          <div class="control-block" id="block-secondary-weight" data-tpl="bottom_bar,border,polaroid,center_brand" hidden>
             <div class="control-row">
               <span class="control-label">辅助字体粗细 <span class="val-badge" id="val-secondary-font-weight">400</span></span>
-              <button class="btn-reset-single" data-reset="secondary-font-weight" title="恢复默认辅助字体粗细">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="secondary-font-weight" title="恢复默认辅助字体粗细" aria-label="恢复默认辅助字体粗细"></button>
             </div>
             <input type="range" id="cfg-secondary-font-weight" min="300" max="800" step="100" value="400" />
           </div>
 
-          <!-- Border Radius Slider (not for minimal badge) -->
-          <div class="control-block" id="block-border-radius">
+          <!-- Border Radius Slider -->
+          <div class="control-block" id="block-border-radius" data-tpl="*" data-tpl-except="minimal_badge,cinematic,film_roll,viewfinder" hidden>
             <div class="control-row">
               <span class="control-label">圆角弧度 <span class="val-badge" id="val-border-radius">0px</span></span>
-              <button class="btn-reset-single" data-reset="border-radius" title="恢复默认圆角">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="border-radius" title="恢复默认圆角" aria-label="恢复默认圆角"></button>
             </div>
             <input type="range" id="cfg-border-radius" min="0" max="30" value="0" />
           </div>
 
-          <!-- Shadow Slider (classic bottom bar / gallery border only) -->
-          <div class="control-block" id="block-shadow">
+          <!-- Shadow Slider -->
+          <div class="control-block" id="block-shadow" data-tpl="bottom_bar,border,center_brand,medium_format,street_split" hidden>
             <div class="control-row">
               <span class="control-label">照片立体阴影 <span class="val-badge" id="val-shadow">15</span></span>
-              <button class="btn-reset-single" data-reset="shadow" title="恢复默认阴影">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="shadow" title="恢复默认阴影" aria-label="恢复默认阴影"></button>
             </div>
             <input type="range" id="cfg-shadow" min="0" max="50" value="15" />
           </div>
 
           <!-- Watermark Vertical Position Slider -->
-          <div class="control-block">
+          <div class="control-block" id="block-vertical-offset" data-tpl="*" data-tpl-except="cinematic,film_roll" hidden>
             <div class="control-row">
               <span class="control-label">水印垂直位置 <span class="val-badge" id="val-vertical-offset">居中</span></span>
-              <button class="btn-reset-single" data-reset="vertical-offset" title="恢复默认位置">↺</button>
+              <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="vertical-offset" title="恢复默认位置" aria-label="恢复默认位置"></button>
             </div>
             <input type="range" id="cfg-vertical-offset" min="-100" max="100" value="0" />
             <div class="export-note">负值上移，正值下移。</div>
@@ -629,7 +668,7 @@
         <!-- 6. Export Settings -->
         <div class="settings-group">
           <div class="group-title">导出设置</div>
-          
+
           <div class="control-block">
             <div class="control-row">
               <span class="control-label">画质</span>
@@ -660,7 +699,7 @@
             导出保持照片原始分辨率。
           </div>
 
-          <button id="btn-batch-export" class="btn btn-primary btn-block" style="margin-top: 10px">
+          <button id="btn-batch-export" class="btn btn-primary btn-block">
             批量导出全部照片
           </button>
         </div>
@@ -668,7 +707,7 @@
     </div>
 
     <!-- Keyboard Shortcuts Modal -->
-    <div id="shortcuts-modal" class="modal-overlay" style="display: none" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div id="shortcuts-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
       <div class="modal-card shortcuts-card">
         <div class="modal-title" id="shortcuts-title">键盘快捷键</div>
         <div class="shortcuts-grid">
@@ -688,7 +727,7 @@
     </div>
 
     <!-- Dangerous Action Confirmation Modal -->
-    <div id="confirm-modal" class="modal-overlay confirm-overlay" style="display: none" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div id="confirm-modal" class="modal-overlay confirm-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
       <div class="modal-card confirm-card">
         <div class="confirm-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -697,8 +736,8 @@
             <circle cx="12" cy="17.6" r="0.6" fill="currentColor" stroke="none"></circle>
           </svg>
         </div>
-        <div class="modal-title" id="confirm-title">确认操作</div>
-        <p class="confirm-message" id="confirm-message"></p>
+        <div class="modal-title" id="confirm-title" data-i18n-skip>确认操作</div>
+        <p class="confirm-message" id="confirm-message" data-i18n-skip></p>
         <div class="confirm-actions">
           <button id="btn-confirm-cancel" class="btn btn-secondary">取消</button>
           <button id="btn-confirm-ok" class="btn btn-danger">确认</button>
@@ -707,17 +746,17 @@
     </div>
 
     <!-- Progress Modal Overlay -->
-    <div id="progress-modal" class="modal-overlay" style="display: none">
+    <div id="progress-modal" class="modal-overlay" hidden>
       <div class="modal-card">
-        <div class="modal-title" id="progress-title">正在处理...</div>
+        <div class="modal-title" id="progress-title" data-i18n-skip>正在处理...</div>
         <div class="progress-bar-container">
           <div class="progress-bar-fill" id="progress-fill" style="width: 0%"></div>
         </div>
         <div class="progress-info">
-          <span id="progress-status">准备中...</span>
+          <span id="progress-status" data-i18n-skip>准备中...</span>
           <span id="progress-percent">0%</span>
         </div>
-        <div id="progress-failures" class="progress-failures" style="display: none"></div>
+        <div id="progress-failures" class="progress-failures" data-i18n-skip hidden></div>
         <div class="progress-actions">
           <button id="btn-progress-cancel" class="btn btn-secondary btn-block" title="取消当前任务">取消任务</button>
         </div>
@@ -725,10 +764,10 @@
     </div>
 
     <!-- Toast Notification -->
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast" data-i18n-skip hidden></div>
 
     <!-- Hidden file input for browser (non-Tauri) mode -->
-    <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" multiple style="display: none" />
+    <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" multiple hidden />
 
     <script type="module" src="/src/main.ts"></script>
   </body>

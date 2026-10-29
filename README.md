@@ -40,21 +40,27 @@ paru -S photomark
 - **画廊相框**：四边留白，参数居中在底部
 - **拍立得**：复古拍立得样式
 - **极简微章**：右下角半透明胶囊水印
+- **居中大标**：画廊展签式居中品牌大标
+- **电影宽银幕**：上下黑边与胶片装饰
+- **复古胶卷 / 中画幅胶片**：片基、齿孔与倒片刻度
+- **反转片幻灯夹**：幻灯框装裱
+- **画廊典藏展签 / 现代街拍配方卡**：左右分栏的展签与配方卡
+- **单反取景器**：模拟相机光学取景器，经典尼康荧光绿液晶参数条（数字 0 呈现为标志性 o 字形）
 
 ### 相框与参数
 
 - 背景：白色、深色、毛玻璃、自定义颜色
 - 可调项：边距、底栏高度、字号、字重、圆角、阴影、毛玻璃强度、水印上下位置
 - 可显示内容：相机型号、镜头、曝光参数、拍摄日期、自定义签名；焦距可选实际值 / 35mm 等效 / 两者
-- 预设：内置 4 种常用组合，可以把当前配置保存为自定义预设
-- 品牌 Logo 按 EXIF 自动匹配，也可手动指定
-- 字体：内置思源黑体 / 思源宋体 / Brass Mono，也可选用本机安装的字体
+- 品牌 Logo 按 EXIF 自动匹配，也可手动指定；尼康机型会换成官方机型字形
+- 机型字形缺失时自动回退为排版型号文字
+- 字体：内置思源黑体 / 思源宋体 / Brass Mono / DSEG7 LCD，也可选用本机安装的字体
 
 ### 界面
 
 - 环境光颜色可跟随照片主色，强度分三档，可关闭
 - 5 组主题色；深浅色主题，可跟随系统；中英双语
-- 照片列表和设置面板可折叠；预览区可用滚轮缩放
+- 照片列表和设置面板可折叠；预览区可用 Ctrl+滚轮缩放（普通滚轮为平移）
 - 快捷键：←/→ 切换照片，Space 按住看原图，F 适应屏幕，+/− 缩放，E 导出，Delete 移除，? 帮助
 - 启动时恢复上次的照片列表
 
@@ -102,4 +108,4 @@ yarn tauri dev
 
 本项目基于 [GPL-3.0](./LICENSE) 协议开源。
 
-内置字体：[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)、[Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC)、[Brass Mono](https://fonts.google.com/specimen/Brass+Mono)（SIL Open Font License）。
+内置字体：[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)、[Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC)、[Brass Mono](https://fonts.google.com/specimen/Brass+Mono)、[DSEG](https://www.keshikan.net/fonts-e.html)（SIL Open Font License）。

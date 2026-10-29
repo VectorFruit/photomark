@@ -1,7 +1,8 @@
 import { store } from '../state/store';
 import { thumbnailSrc, isTauri } from '../types';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { getStoredLang } from '../i18n';
+import { t } from '../i18n';
+import { iconSvg } from './icons';
 
 export class PhotoListController {
   private photoListEl: HTMLDivElement;
@@ -16,10 +17,17 @@ export class PhotoListController {
 
     this.bindEvents();
     store.subscribe((e) => {
-      if (e.type === 'photos_changed' || e.type === 'active_index_changed') {
+      // Structural changes rebuild the list; a selection change only moves the
+      // active highlight so hover/focus state and scroll position survive.
+      if (e.type === 'photos_changed') {
         this.render();
+      } else if (e.type === 'active_index_changed') {
+        this.updateActiveHighlight();
       }
     });
+    // Initial pass: with no store event pending, the empty-queue hint and the
+    // hidden nav arrows must still be synchronised once at startup.
+    this.render();
   }
 
   private bindEvents() {
@@ -38,18 +46,25 @@ export class PhotoListController {
     store.setActiveIndex(next);
   }
 
+  public updateActiveHighlight() {
+    const activeIndex = store.activeIndex;
+    this.photoListEl.querySelectorAll<HTMLElement>('.photo-card').forEach((card) => {
+      card.classList.toggle('active', Number(card.dataset.index) === activeIndex);
+    });
+  }
+
   public render() {
     const photos = store.photos;
     const activeIndex = store.activeIndex;
 
     this.photoCountEl.textContent = String(photos.length);
-    this.emptyQueueEl.style.display = photos.length === 0 ? 'flex' : 'none';
+    this.emptyQueueEl.hidden = photos.length !== 0;
 
     const navPrev = document.getElementById('btn-prev-photo');
     const navNext = document.getElementById('btn-next-photo');
-    const showNav = photos.length > 1 ? 'flex' : 'none';
-    if (navPrev) navPrev.style.display = showNav;
-    if (navNext) navNext.style.display = showNav;
+    const showNav = photos.length > 1;
+    if (navPrev) navPrev.hidden = !showNav;
+    if (navNext) navNext.hidden = !showNav;
 
     this.photoListEl.innerHTML = '';
 
@@ -62,6 +77,7 @@ export class PhotoListController {
       const thumb = document.createElement('img');
       thumb.className = 'photo-thumb';
       thumb.src = thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined);
+      thumb.alt = photo.filename;
 
       const meta = document.createElement('div');
       meta.className = 'photo-meta';
@@ -72,10 +88,10 @@ export class PhotoListController {
 
       const badge = document.createElement('div');
       badge.className = 'photo-exif-badge';
-      const camera = photo.exif.model || photo.exif.make || (getStoredLang() === 'zh' ? '无 EXIF' : 'No EXIF');
+      const camera = photo.exif.model || photo.exif.make || t('无 EXIF');
       const lens = photo.exif.lens_model ? ' | ' + photo.exif.lens_model : '';
       const dims = photo.exif.width && photo.exif.height ? ' | ' + photo.exif.width + '×' + photo.exif.height : '';
-      const overrideTag = photo.configOverride ? ' [独立配置]' : '';
+      const overrideTag = photo.configOverride ? t(' [独立配置]') : '';
       badge.textContent = camera + lens + dims + overrideTag;
 
       meta.appendChild(name);
@@ -83,7 +99,9 @@ export class PhotoListController {
 
       const delBtn = document.createElement('button');
       delBtn.className = 'photo-remove';
-      delBtn.innerHTML = '✕';
+      delBtn.innerHTML = iconSvg('x', 13);
+      delBtn.title = t('从列表移除当前照片');
+      delBtn.setAttribute('aria-label', t('从列表移除当前照片'));
       delBtn.onclick = (e) => {
         e.stopPropagation();
         store.removePhoto(idx);
@@ -111,18 +129,11 @@ export class PhotoListController {
         e.preventDefault();
         card.classList.remove('drag-over');
         if (this.dragFromIndex < 0 || this.dragFromIndex === idx) return;
-        const list = [...store.photos];
-        const moved = list.splice(this.dragFromIndex, 1)[0];
-        list.splice(idx, 0, moved);
-
-        let newActive = store.activeIndex;
-        if (newActive === this.dragFromIndex) newActive = idx;
-        else if (this.dragFromIndex < newActive && idx >= newActive) newActive--;
-        else if (this.dragFromIndex > newActive && idx <= newActive) newActive++;
-
+        const from = this.dragFromIndex;
         this.dragFromIndex = -1;
-        store.photos = list;
-        store.setActiveIndex(newActive);
+        // Reorder through the store so photos_changed fires (session
+        // persistence + list re-render) and the active photo stays selected.
+        store.reorderPhotos(from, idx);
       });
 
       card.onclick = () => {

@@ -4,6 +4,46 @@ import { t } from '../i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 
+/**
+ * Template ids kept by presets saved before the templates were consolidated.
+ * A stored config can still hold one, so normalise before matching.
+ */
+const LEGACY_TEMPLATE_IDS: Record<string, FrameTemplateId> = {
+  floating_frame: 'museum_matte',
+  contact_sheet: 'film_roll',
+  recipe_card: 'street_split',
+  split_footer: 'bottom_bar',
+  center_footer: 'bottom_bar',
+  spec_strip: 'bottom_bar',
+  card: 'bottom_bar',
+};
+
+function resolveTemplateId(template: FrameTemplateId): FrameTemplateId {
+  return LEGACY_TEMPLATE_IDS[template as string] || template;
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image decode failed'));
+    img.src = src;
+  });
+}
+
+/**
+ * An option declares the frames it affects in the markup: data-tpl lists them
+ * ('*' = every frame) and data-tpl-except subtracts the ones it does nothing
+ * on. Keeping the rule next to the control means a new option cannot silently
+ * forget to hide itself.
+ */
+function isOptionRelevant(el: HTMLElement, template: FrameTemplateId): boolean {
+  const except = (el.dataset.tplExcept || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (except.includes(template)) return false;
+  const list = (el.dataset.tpl || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return list.includes('*') || list.includes(template);
+}
+
 export class SettingsController {
   private showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void;
 
@@ -11,10 +51,13 @@ export class SettingsController {
     this.showToastFn = showToastFn;
     this.bindEvents();
     this.syncUI();
+    this.syncExportSettingsUI();
 
     store.subscribe((e) => {
       if (e.type === 'config_changed' || e.type === 'active_index_changed') {
         this.syncUI();
+      } else if (e.type === 'export_settings_changed') {
+        this.syncExportSettingsUI();
       }
     });
   }
@@ -23,10 +66,10 @@ export class SettingsController {
     const config = store.getActiveConfig();
 
     // 1. Template cards
+    const activeTemplate = resolveTemplateId(config.template);
     const templateCards = Array.from(document.querySelectorAll<HTMLElement>('.template-card'));
     templateCards.forEach((card) => {
-      const active = card.dataset.template === config.template;
-      card.classList.toggle('active', active);
+      card.classList.toggle('active', card.dataset.template === activeTemplate);
     });
 
     // 2. Background style buttons
@@ -39,17 +82,17 @@ export class SettingsController {
     // Frosted blur slider row
     const rowBlur = document.getElementById('row-blur-intensity');
     if (rowBlur) {
-      rowBlur.style.display = config.backgroundType === 'frosted_blur' ? 'block' : 'none';
+      rowBlur.hidden = config.backgroundType !== 'frosted_blur';
     }
 
     // Custom color row
     const customColorRow = document.getElementById('custom-color-row');
     if (customColorRow) {
-      customColorRow.style.display = config.backgroundType === 'custom' ? 'flex' : 'none';
+      customColorRow.hidden = config.backgroundType !== 'custom';
     }
 
     // Template specific slider visibility
-    this.updateTemplateSpecificVisibility(config.template);
+    this.updateTemplateSpecificVisibility(activeTemplate);
 
     // Form inputs sync
     this.setInputValue('cfg-blur-intensity', String(config.blurIntensity));
@@ -81,20 +124,24 @@ export class SettingsController {
     this.setCheckboxValue('cfg-show-dx-barcode', config.showDxBarcode);
     this.setCheckboxValue('cfg-show-neighbor-frames', config.showNeighborFrames);
     this.setCheckboxValue('cfg-show-light-leak', config.showLightLeak);
-    this.setCheckboxValue('cfg-show-date-stamp', config.showDateStamp);
+    this.setCheckboxValue('cfg-show-af-brackets', config.showAfBrackets ?? false);
+    this.setCheckboxValue('cfg-show-viewfinder-grid', config.showViewfinderGrid ?? false);
+    this.setCheckboxValue('cfg-show-exposure-meter', config.showExposureMeter ?? true);
+    this.setInputValue('cfg-viewfinder-color', config.viewfinderColor || 'green');
+    this.setInputValue('cfg-logo-size', String(Math.round((config.logoSizeScale ?? 1.0) * 100)));
 
     // Custom Logo Section
     const customLogoRow = document.getElementById('row-custom-logo');
     if (customLogoRow) {
-      customLogoRow.style.display = config.selectedLogo === 'custom' ? 'flex' : 'none';
+      customLogoRow.hidden = config.selectedLogo !== 'custom';
     }
     const customLogoThumb = document.getElementById('custom-logo-thumb') as HTMLImageElement | null;
     if (customLogoThumb) {
       if (config.customLogoDataUrl) {
         customLogoThumb.src = config.customLogoDataUrl;
-        customLogoThumb.style.display = 'block';
+        customLogoThumb.hidden = false;
       } else {
-        customLogoThumb.style.display = 'none';
+        customLogoThumb.hidden = true;
       }
     }
 
@@ -107,54 +154,40 @@ export class SettingsController {
     this.updateValueBadges();
   }
 
+  /**
+   * Hydrate the export panel from the persisted store values. Without this the
+   * controls keep their HTML defaults after a restart while exports use the
+   * stored values, so the panel and the actual behaviour disagree.
+   */
+  public syncExportSettingsUI() {
+    const exp = store.exportSettings;
+    const expQualitySlider = document.getElementById('export-quality') as HTMLInputElement | null;
+    const expQualityNum = document.getElementById('export-quality-val') as HTMLInputElement | null;
+    const expFormatSelect = document.getElementById('export-format') as HTMLSelectElement | null;
+    const expNameInput = document.getElementById('export-filename-template') as HTMLInputElement | null;
+
+    if (expQualitySlider) expQualitySlider.value = String(exp.quality);
+    if (expQualityNum) expQualityNum.value = String(exp.quality);
+    if (expFormatSelect) expFormatSelect.value = exp.format;
+    if (expNameInput) expNameInput.value = exp.filenameTemplate;
+  }
+
   private updateTemplateSpecificVisibility(template: FrameTemplateId) {
-    const blockPadding = document.getElementById('block-padding');
-    const blockBarHeight = document.getElementById('block-bar-height');
-    const blockRadius = document.getElementById('block-border-radius');
-    const blockShadow = document.getElementById('block-shadow');
+    const active = resolveTemplateId(template);
 
-    // Decoration markings exist only for the cinematic / film_roll templates
-    const groupDecor = document.getElementById('group-decor');
-    const blockDecorCine = document.getElementById('block-decor-cine');
-    const blockDecorFilm = document.getElementById('block-decor-film');
-    const hasFilmDecor = template === 'film_roll' || template === 'medium_format' || template === 'slide_mount' || template === 'street_split' || (template as string) === 'contact_sheet' || (template as string) === 'recipe_card';
-    const hasCineDecor = template === 'cinematic';
-    if (groupDecor) groupDecor.style.display = hasFilmDecor || hasCineDecor ? 'block' : 'none';
-    if (blockDecorCine) blockDecorCine.style.display = hasCineDecor ? 'block' : 'none';
-    if (blockDecorFilm) blockDecorFilm.style.display = hasFilmDecor ? 'block' : 'none';
+    // Options only show on the frames where they change the render.
+    document.querySelectorAll<HTMLElement>('[data-tpl]').forEach((el) => {
+      el.hidden = !isOptionRelevant(el, active);
+    });
 
-    if (template === 'bottom_bar' || template === 'border' || template === 'center_brand' || template === 'street_split' || (template as string) === 'recipe_card') {
-      if (blockPadding) blockPadding.style.display = 'block';
-      if (blockBarHeight) blockBarHeight.style.display = template === 'border' ? 'none' : 'block';
-      if (blockRadius) blockRadius.style.display = 'block';
-      if (blockShadow) blockShadow.style.display = 'block';
-    } else if (template === 'museum_matte' || template === 'medium_format' || (template as string) === 'floating_frame') {
-      if (blockPadding) blockPadding.style.display = 'block';
-      if (blockBarHeight) blockBarHeight.style.display = 'none';
-      if (blockRadius) blockRadius.style.display = template === 'medium_format' ? 'block' : 'none';
-      if (blockShadow) blockShadow.style.display = 'block';
-    } else if (template === 'slide_mount') {
-      if (blockPadding) blockPadding.style.display = 'block';
-      if (blockBarHeight) blockBarHeight.style.display = 'none';
-      if (blockRadius) blockRadius.style.display = 'block';
-      if (blockShadow) blockShadow.style.display = 'block';
-    } else if (template === 'cinematic' || template === 'film_roll') {
-      if (blockPadding) blockPadding.style.display = 'none';
-      if (blockBarHeight) blockBarHeight.style.display = 'none';
-      if (blockRadius) blockRadius.style.display = 'none';
-      if (blockShadow) blockShadow.style.display = 'none';
-    } else if (template === 'polaroid') {
-      if (blockPadding) blockPadding.style.display = 'none';
-      if (blockBarHeight) blockBarHeight.style.display = 'none';
-      if (blockRadius) blockRadius.style.display = 'block';
-      if (blockShadow) blockShadow.style.display = 'none';
-    } else {
-      // minimal badge
-      if (blockPadding) blockPadding.style.display = 'none';
-      if (blockBarHeight) blockBarHeight.style.display = 'none';
-      if (blockRadius) blockRadius.style.display = 'none';
-      if (blockShadow) blockShadow.style.display = 'none';
-    }
+    // A group collapses once none of its options are showing (装饰元素 for a
+    // frame that has no decorations, for instance).
+    document.querySelectorAll<HTMLElement>('[data-tpl-group]').forEach((group) => {
+      const visible = Array.from(group.querySelectorAll<HTMLElement>('[data-tpl]')).some(
+        (el) => !el.hidden
+      );
+      group.hidden = !visible;
+    });
   }
 
   private updateValueBadges() {
@@ -171,6 +204,9 @@ export class SettingsController {
     const offset = config.contentVerticalOffset || 0;
     const offsetText = offset === 0 ? t('居中') : offset > 0 ? `+${offset}` : String(offset);
     this.setTextContent('val-vertical-offset', offsetText);
+
+    const logoScale = config.logoSizeScale ?? 1.0;
+    this.setTextContent('val-logo-size', `${Math.round(logoScale * 100)}%`);
   }
 
   private bindEvents() {
@@ -218,7 +254,8 @@ export class SettingsController {
             ],
           });
           if (selected && typeof selected === 'string') {
-            const dataUrl = await invoke<string>('load_full_photo', { path: selected });
+            const rawDataUrl = await invoke<string>('load_full_photo', { path: selected });
+            const dataUrl = await this.downscaleLogoDataUrl(rawDataUrl);
             store.updateActiveConfig({
               selectedLogo: 'custom',
               customLogoDataUrl: dataUrl,
@@ -238,13 +275,16 @@ export class SettingsController {
       const file = inputCustomLogoFile.files?.[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result as string;
+      reader.onload = async () => {
+        const dataUrl = await this.downscaleLogoDataUrl(reader.result as string);
         store.updateActiveConfig({
           selectedLogo: 'custom',
           customLogoDataUrl: dataUrl,
         });
         this.showToastFn(t('自定义印章 / Logo 已加载'), 'success');
+      };
+      reader.onerror = () => {
+        this.showToastFn(t('自定义 Logo 读取失败'), 'error');
       };
       reader.readAsDataURL(file);
     });
@@ -260,11 +300,13 @@ export class SettingsController {
     // Per-photo override checkbox
     document.getElementById('cfg-per-photo-override')?.addEventListener('change', (e) => {
       const on = (e.target as HTMLInputElement).checked;
-      store.perPhotoOverrideEnabled = on;
       const photo = store.getActivePhoto();
       if (on && photo && !photo.configOverride) {
         photo.configOverride = { ...store.globalConfig };
       }
+      // Route through the store: writing perPhotoOverrideEnabled directly skips
+      // photos_changed, so the list badge and session persistence never see it.
+      store.setPerPhotoOverrideEnabled(on);
       this.syncUI();
       this.showToastFn(on ? t('已启用仅对当前照片微调') : t('已切换回全局统一配置'), 'info');
     });
@@ -303,7 +345,7 @@ export class SettingsController {
             store.updateActiveConfig({ shadowRadius: 15 });
             break;
           case 'blur-intensity':
-            store.updateActiveConfig({ blurIntensity: 55 });
+            store.updateActiveConfig({ blurIntensity: 50 });
             break;
           case 'vertical-offset':
             store.updateActiveConfig({ contentVerticalOffset: 0 });
@@ -320,6 +362,9 @@ export class SettingsController {
           case 'filmCode':
             store.updateActiveConfig({ filmCode: '5063' });
             break;
+          case 'logo-size':
+            store.updateActiveConfig({ logoSizeScale: 1.0 });
+            break;
         }
       });
     });
@@ -334,6 +379,7 @@ export class SettingsController {
     this.bindRange('cfg-border-radius', (v) => store.updateActiveConfig({ borderRadius: v }));
     this.bindRange('cfg-shadow', (v) => store.updateActiveConfig({ shadowRadius: v }));
     this.bindRange('cfg-vertical-offset', (v) => store.updateActiveConfig({ contentVerticalOffset: v }));
+    this.bindRange('cfg-logo-size', (v) => store.updateActiveConfig({ logoSizeScale: v / 100 }));
 
     // Checkboxes & Selects
     this.bindCheckbox('cfg-show-logo', (v) => store.updateActiveConfig({ showLogo: v }));
@@ -356,6 +402,10 @@ export class SettingsController {
     this.bindCheckbox('cfg-show-neighbor-frames', (v) => store.updateActiveConfig({ showNeighborFrames: v }));
     this.bindCheckbox('cfg-show-light-leak', (v) => store.updateActiveConfig({ showLightLeak: v }));
     this.bindCheckbox('cfg-show-date-stamp', (v) => store.updateActiveConfig({ showDateStamp: v }));
+    this.bindCheckbox('cfg-show-af-brackets', (v) => store.updateActiveConfig({ showAfBrackets: v }));
+    this.bindCheckbox('cfg-show-viewfinder-grid', (v) => store.updateActiveConfig({ showViewfinderGrid: v }));
+    this.bindCheckbox('cfg-show-exposure-meter', (v) => store.updateActiveConfig({ showExposureMeter: v }));
+    this.bindSelect('cfg-viewfinder-color', (v) => store.updateActiveConfig({ viewfinderColor: v as any }));
 
     // Export Settings Controls
     const expQualitySlider = document.getElementById('export-quality') as HTMLInputElement | null;
@@ -383,6 +433,38 @@ export class SettingsController {
     });
   }
 
+  /**
+   * The custom logo is stored as a data URL inside the config JSON, which lives
+   * in localStorage (~5MB total budget). A full-resolution raster logo can blow
+   * that budget and silently kill ALL settings persistence, so raster logos are
+   * capped at 512px per edge before being stored. SVG (vector, tiny) and
+   * already-small rasters pass through untouched, and PNG transparency is kept.
+   */
+  private async downscaleLogoDataUrl(dataUrl: string, maxEdge = 512): Promise<string> {
+    if (!dataUrl.startsWith('data:image/') || dataUrl.startsWith('data:image/svg+xml')) {
+      return dataUrl;
+    }
+    try {
+      const img = await loadImage(dataUrl);
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      if (!w || !h || Math.max(w, h) <= maxEdge) return dataUrl;
+
+      const scale = maxEdge / Math.max(w, h);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return dataUrl;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const isPng = dataUrl.startsWith('data:image/png');
+      return canvas.toDataURL(isPng ? 'image/png' : 'image/jpeg', 0.92);
+    } catch {
+      return dataUrl;
+    }
+  }
+
   private bindRange(id: string, onChange: (val: number) => void) {
     const el = document.getElementById(id) as HTMLInputElement | null;
     el?.addEventListener('input', () => onChange(Number(el.value)));
@@ -405,7 +487,9 @@ export class SettingsController {
 
   private setInputValue(id: string, val: string) {
     const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
-    if (el && el.value !== val) el.value = val;
+    // The control the user is actively driving is the source of truth; pushing
+    // the store value back into it mid-keystroke/drag fights the input.
+    if (el && el.value !== val && el !== document.activeElement) el.value = val;
   }
 
   private setCheckboxValue(id: string, val: boolean) {

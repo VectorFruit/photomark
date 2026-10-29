@@ -8,6 +8,8 @@
  * being reallocated on every call.
  */
 
+import { imageIdentity } from './imageIdentity';
+
 const backgroundCache = new Map<string, HTMLCanvasElement>();
 let scratchCanvas: HTMLCanvasElement | null = null;
 
@@ -27,10 +29,19 @@ export function drawDeepFrostedBackground(
   img: HTMLImageElement,
   canvasW: number,
   canvasH: number,
-  blurIntensity: number = 60
+  blurIntensity: number = 50
 ) {
-  const intensity = Math.max(10, Math.min(150, blurIntensity || 60));
-  const cacheKey = `${img.src}|${canvasW}x${canvasH}|${intensity}`;
+  // The slider reads 0-100 (see index.html) and maps onto a blur strength of
+  // 5-55, which is the 0-100% frost band: strength 5 (slider 0) keeps the
+  // background photo sharp under the tint, strength 55 (slider 100) is a
+  // ~40px effective Gaussian sigma. Guard the falsy 0 — slider zero must map
+  // to strength 5, not the default.
+  const pos = Number.isFinite(blurIntensity) ? Math.max(0, Math.min(100, blurIntensity)) : 50;
+  const strength = 5 + (pos / 100) * 50;
+  // Key on the decoded image, not its src: preview sources are large base64
+  // data URLs, and embedding those in a Map key makes every hit compare
+  // hundreds of KB and pins the string in the cache.
+  const cacheKey = `${imageIdentity(img)}|${canvasW}x${canvasH}|${strength}`;
 
   const cached = backgroundCache.get(cacheKey);
   if (cached) {
@@ -41,38 +52,47 @@ export function drawDeepFrostedBackground(
     return;
   }
 
-  // Determine downsample resolution based on intensity
-  // Higher intensity -> lower pyramid resolution + larger box blur passes = deep creamy blur
-  const scaleDivisor = Math.max(10, Math.round(10 + (intensity / 100) * 50));
+  // The 5-55 strength maps linearly onto 0-100% of the frost band. The
+  // downscale divisor alone drives the blur (box radius stays 2), so each
+  // slider point is a steady 0.4px of effective Gaussian sigma.
+  const frost = (strength - 5) / 50;
+  const sigma = frost * 40;
+  const scaleDivisor = Math.max(2, Math.round(sigma / 2.449));
   const downW = Math.max(24, Math.round(canvasW / scaleDivisor));
   const downH = Math.max(24, Math.round(canvasH / scaleDivisor));
 
-  // 1. Downsample onto the reused small scratch canvas
-  const smallCanvas = getScratch(downW, downH);
-  const sCtx = smallCanvas.getContext('2d');
-  if (!sCtx) return;
+  let backdrop: HTMLCanvasElement | HTMLImageElement = img;
+  if (frost > 0) {
+    // 1+2. Downsample onto the reused scratch canvas, 3-pass box blur, write back.
+    const smallCanvas = getScratch(downW, downH);
+    const sCtx = smallCanvas.getContext('2d');
+    if (!sCtx) return;
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.drawImage(img, 0, 0, downW, downH);
+    const imageData = sCtx.getImageData(0, 0, downW, downH);
+    fastBoxBlur(imageData, downW, downH, 2, 3);
+    sCtx.putImageData(imageData, 0, 0);
+    backdrop = smallCanvas;
+  }
 
-  sCtx.imageSmoothingEnabled = true;
-  sCtx.imageSmoothingQuality = 'high';
-  sCtx.drawImage(img, 0, 0, downW, downH);
-
-  // 2. Execute 3-pass fast box blur on pixel buffer
-  const imageData = sCtx.getImageData(0, 0, downW, downH);
-  const radius = Math.max(2, Math.round((intensity / 100) * 12));
-  fastBoxBlur(imageData, downW, downH, radius, 3);
-  sCtx.putImageData(imageData, 0, 0);
-
-  // 3. Bake the upscaled background + tint into a cacheable surface
+  // 3. Bake the upscaled background + tint into a cacheable surface. Blurred
+  //    backgrounds are baked at half size: the surface is blurred anyway, and
+  //    a bake miss (every step of a blur-slider drag) then costs a quarter of
+  //    the fill area and memory.
+  const bakeScale = frost > 0 ? 0.5 : 1;
+  const bakedW = Math.max(1, Math.round(canvasW * bakeScale));
+  const bakedH = Math.max(1, Math.round(canvasH * bakeScale));
   const baked = document.createElement('canvas');
-  baked.width = canvasW;
-  baked.height = canvasH;
+  baked.width = bakedW;
+  baked.height = bakedH;
   const bCtx = baked.getContext('2d');
   if (!bCtx) return;
   bCtx.imageSmoothingEnabled = true;
   bCtx.imageSmoothingQuality = 'high';
-  bCtx.drawImage(smallCanvas, -canvasW * 0.1, -canvasH * 0.1, canvasW * 1.2, canvasH * 1.2);
+  bCtx.drawImage(backdrop, -bakedW * 0.1, -bakedH * 0.1, bakedW * 1.2, bakedH * 1.2);
   bCtx.fillStyle = 'rgba(8, 10, 16, 0.42)';
-  bCtx.fillRect(0, 0, canvasW, canvasH);
+  bCtx.fillRect(0, 0, bakedW, bakedH);
 
   backgroundCache.set(cacheKey, baked);
   if (backgroundCache.size > CACHE_LIMIT) {
@@ -80,7 +100,7 @@ export function drawDeepFrostedBackground(
     if (oldest !== undefined) backgroundCache.delete(oldest);
   }
 
-  ctx.drawImage(baked, 0, 0);
+  ctx.drawImage(baked, 0, 0, canvasW, canvasH);
 }
 
 function fastBoxBlur(

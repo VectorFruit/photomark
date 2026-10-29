@@ -1,13 +1,13 @@
-import { store } from './state/store';
+import { store, setPersistErrorListener } from './state/store';
 import { applyLanguage, getStoredLang, setStoredLang, t } from './i18n';
 import { ViewportController } from './ui/viewportController';
 import { PhotoListController } from './ui/photoListController';
 import { SettingsController } from './ui/settingsController';
-import { PresetController } from './ui/presetController';
 import { AmbientController } from './ui/ambientController';
 import { ShortcutsController } from './ui/shortcuts';
 import { ImportManager } from './ui/importManager';
 import { ExportManager } from './export/exportManager';
+import { hydrateIcons } from './ui/icons';
 
 // Toast Notification
 let toastTimer: any = null;
@@ -26,15 +26,15 @@ export function showToast(
     btn.textContent = t(action.label);
     btn.addEventListener('click', () => {
       action.onClick();
-      toastEl.style.display = 'none';
+      toastEl.hidden = true;
     });
     toastEl.appendChild(btn);
   }
   toastEl.className = 'toast ' + type;
-  toastEl.style.display = 'block';
+  toastEl.hidden = false;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    toastEl.style.display = 'none';
+    toastEl.hidden = true;
   }, action ? 8000 : 3500);
 }
 
@@ -59,50 +59,29 @@ export function openConfirm(options: {
   confirmOkBtn.textContent = options.okText ? t(options.okText) : t('确认');
   confirmOkBtn.className = options.danger ? 'btn btn-danger' : 'btn btn-primary';
   confirmAction = options.onConfirm;
-  confirmModalEl.style.display = 'flex';
+  confirmModalEl.hidden = false;
 }
 
 export function closeConfirm() {
-  if (confirmModalEl) confirmModalEl.style.display = 'none';
+  if (confirmModalEl) confirmModalEl.hidden = true;
   confirmAction = null;
-}
-
-// UI Scale Management
-const UI_SCALES = [0.8, 0.85, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
-const selectUiScale = document.getElementById('select-ui-scale') as HTMLSelectElement | null;
-const btnUiScaleDown = document.getElementById('btn-ui-scale-down') as HTMLButtonElement | null;
-const btnUiScaleUp = document.getElementById('btn-ui-scale-up') as HTMLButtonElement | null;
-
-function applyUiScale(scale: number) {
-  store.currentUiScale = scale;
-  localStorage.setItem('photomark_ui_scale', String(scale));
-  document.documentElement.style.setProperty('--ui-scale', String(scale));
-  if (selectUiScale) selectUiScale.value = String(scale);
-}
-
-function bindUiScale() {
-  applyUiScale(store.currentUiScale);
-  selectUiScale?.addEventListener('change', () => {
-    const val = parseFloat(selectUiScale.value);
-    if (!isNaN(val)) applyUiScale(val);
-  });
-  btnUiScaleDown?.addEventListener('click', () => {
-    const cur = store.currentUiScale;
-    const prev = [...UI_SCALES].reverse().find((s) => s < cur - 0.01);
-    if (prev !== undefined) applyUiScale(prev);
-  });
-  btnUiScaleUp?.addEventListener('click', () => {
-    const cur = store.currentUiScale;
-    const next = UI_SCALES.find((s) => s > cur + 0.01);
-    if (next !== undefined) applyUiScale(next);
-  });
 }
 
 // Sidebar Collapse
 function bindSidebarCollapse(viewportCtrl: ViewportController) {
-  const ws = document.querySelector('.workspace');
+  const ws = document.querySelector('.workspace') as HTMLElement | null;
   let leftCollapsed = false;
   let rightCollapsed = false;
+
+  // Re-fit the canvas once the grid column transition has settled; fitting on
+  // a timer either raced the animation or snapped it early.
+  if (ws) {
+    ws.addEventListener('transitionend', (e) => {
+      if (e.target === ws && e.propertyName === 'grid-template-columns') {
+        viewportCtrl.applyPreviewFit();
+      }
+    });
+  }
 
   const update = () => {
     if (!ws) return;
@@ -110,9 +89,9 @@ function bindSidebarCollapse(viewportCtrl: ViewportController) {
     ws.classList.toggle('collapse-right', rightCollapsed);
     const btnRestoreLeft = document.getElementById('btn-restore-left');
     const btnRestoreRight = document.getElementById('btn-restore-right');
-    if (btnRestoreLeft) btnRestoreLeft.style.display = leftCollapsed ? 'flex' : 'none';
-    if (btnRestoreRight) btnRestoreRight.style.display = rightCollapsed ? 'flex' : 'none';
-    setTimeout(() => viewportCtrl.applyPreviewFit(), 300);
+    if (btnRestoreLeft) btnRestoreLeft.hidden = !leftCollapsed;
+    if (btnRestoreRight) btnRestoreRight.hidden = !rightCollapsed;
+    viewportCtrl.applyPreviewFit();
   };
 
   document.getElementById('btn-collapse-left')?.addEventListener('click', () => {
@@ -169,17 +148,36 @@ function bindLanguage() {
   applyLanguage();
 }
 
+// Decoded thumbnails reused for ambient-light sampling: decoding the same data
+// URL on every render event wastes time while the user drags a slider.
+const thumbImageCache = new Map<string, HTMLImageElement>();
+function getCachedThumbImage(path: string, dataUrl: string): HTMLImageElement {
+  let img = thumbImageCache.get(path);
+  if (!img) {
+    img = new Image();
+    img.src = dataUrl;
+    thumbImageCache.set(path, img);
+    if (thumbImageCache.size > 16) {
+      const oldest = thumbImageCache.keys().next().value;
+      if (oldest !== undefined) thumbImageCache.delete(oldest);
+    }
+  }
+  return img;
+}
+
 // Application Startup
 function init() {
-  bindUiScale();
+  hydrateIcons();
   bindLanguage();
   bindClearAll();
 
+  // Storage failures (quota exceeded) must be visible, not silent.
+  setPersistErrorListener(() => showToast(t('设置保存失败'), 'error'));
+
   const ambientCtrl = new AmbientController();
-  const viewportCtrl = new ViewportController();
+  const viewportCtrl = new ViewportController((msg) => showToast(msg, 'error'));
   const photoListCtrl = new PhotoListController();
   new SettingsController(showToast);
-  new PresetController(showToast);
   const exportManager = new ExportManager(showToast);
   new ImportManager(showToast);
 
@@ -199,14 +197,18 @@ function init() {
     onStopCompare: () => viewportCtrl.stopComparing(),
   });
 
-  // Re-render preview whenever store indicates
+  // Re-render preview whenever store indicates. Every store mutator emits
+  // render_needed, so that alone drives the canvas; photos_changed /
+  // active_index_changed additionally refresh the ambient photo color.
+  // Listening to all three queued two identical renders per action.
   store.subscribe((e) => {
-    if (e.type === 'render_needed' || e.type === 'photos_changed' || e.type === 'active_index_changed') {
+    if (e.type === 'render_needed') {
       viewportCtrl.triggerRender();
+    }
+    if (e.type === 'photos_changed' || e.type === 'active_index_changed') {
       const photo = store.getActivePhoto();
       if (photo && photo.thumbnail_data_url) {
-        const img = new Image();
-        img.src = photo.thumbnail_data_url;
+        const img = getCachedThumbImage(photo.path, photo.thumbnail_data_url);
         ambientCtrl.updatePhotoDominantColor(img, photo.path);
       }
     }

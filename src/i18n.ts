@@ -25,18 +25,14 @@ const zhToEn: Record<string, string> = {
   '确认': 'Confirm',
   '重置': 'Reset',
   '确定要清空照片列表吗？此操作不可撤销。': 'Clear the photo list? This action cannot be undone.',
-  '确定要恢复所有参数为默认配置吗？': 'Restore all settings to defaults?',
   '已取消导出，完成 ': 'Export cancelled, completed ',
   '批量导出完成: ': 'Batch export complete: ',
   '批量导出失败: ': 'Batch export failed: ',
   '正在解析照片 EXIF...': 'Parsing photo EXIF...',
   '正在导出照片...': 'Exporting photo...',
   '正在渲染照片...': 'Rendering photo...',
-  '正在批量导出...': 'Batch exporting...',
   '正在写入文件...': 'Writing file...',
   '准备批量导出...': 'Preparing batch export...',
-  '正在解析照片...': 'Parsing photos...',
-  '正在读取文件...': 'Reading files...',
   '准备解析照片...': 'Preparing to parse photos...',
   '相框与参数配置': 'Frame & settings',
   '相机与品牌 Logo': 'Camera & brand logo',
@@ -72,7 +68,6 @@ const zhToEn: Record<string, string> = {
   '导出当前照片': 'Export current photo',
   '批量导出全部照片': 'Export all photos',
   '照片立体阴影': 'Drop shadow',
-  '按钮文本...': 'Button text...',
   '自动识别 (EXIF)': 'Auto detect (EXIF)',
   '添加照片': 'Add photos',
   '照片列表': 'Photos',
@@ -93,7 +88,6 @@ const zhToEn: Record<string, string> = {
   '曝光三要素': 'Exposure trio',
   '拍摄日期': 'Date taken',
   '35mm 等效焦距': '35mm equivalent',
-  '字体族': 'Font family',
   '边距留白': 'Padding',
   '字体大小': 'Font size',
   '圆角弧度': 'Corner radius',
@@ -101,7 +95,6 @@ const zhToEn: Record<string, string> = {
   '导出格式': 'Format',
   '品牌图标': 'Brand icon',
   '取消任务': 'Cancel',
-  '正在取消...': 'Cancelling...',
   '关闭': 'Close',
   '准备中...': 'Preparing...',
   '正在处理...': 'Processing...',
@@ -111,7 +104,6 @@ const zhToEn: Record<string, string> = {
   '浅色': 'Light',
   '深色': 'Dark',
   '系统': 'System',
-  '导入失败: ': 'Import failed: ',
   '解析失败: ': 'Parse failed: ',
   '导出失败: ': 'Export failed: ',
   '成功导入 ': 'Imported ',
@@ -120,32 +112,18 @@ const zhToEn: Record<string, string> = {
   '共 ': 'Total ',
   '张照片': ' photo(s)',
   '张': ' photo(s)',
-  '成功 ': 'Succeeded ',
-  '失败 ': 'failed ',
-  '失败明细 (前 8 条)': 'Failures (first 8)',
   '无法解码图片': 'Unable to decode image',
-  '已跳过': 'Skipped',
   '拖入照片或点击导入': 'Drop photos or click to import',
   '支持 JPG, JPEG, PNG, WebP, TIFF': 'Supports JPG, JPEG, PNG, WebP, TIFF',
   '缩小': 'Zoom out',
   '放大': 'Zoom in',
   '适应': 'Fit',
   '原图': 'Original',
-  'UI 缩放:': 'UI Scale:',
-  '100% (默认)': '100% (Default)',
   '，': ', ',
   '：': ': ',
   '可用变量: {filename} {model} {make} {lens} {date} {index} {width} {height}': 'Variables: {filename} {model} {make} {lens} {date} {index} {width} {height}',
   '例如: Photo by Alex': 'e.g. Photo by Alex',
-  'Inter / 系统': 'Inter / System',
-  '系统 UI / 中文': 'System UI / Chinese',
-  '衬线 / 杂志': 'Serif / Editorial',
-  '等宽 / 胶片': 'Mono / Film',
-  '切换浅色/深色模式': 'Toggle light/dark mode',
   '切换浅色/深色/跟随系统模式': 'Toggle light / dark / system mode',
-  '调节界面整体缩放比例': 'Adjust UI scale',
-  '缩小界面': 'Zoom out',
-  '放大界面': 'Zoom in',
   '适应屏幕': 'Fit to screen',
   '按住查看原图': 'Hold to view original',
   '恢复默认边距': 'Reset padding',
@@ -159,13 +137,21 @@ const zhToEn: Record<string, string> = {
   '辅助字体粗细': 'Secondary font weight',
   '字体': 'Font',
   'Brass Mono（等宽）': 'Brass Mono (monospace)',
-  '前三种为内置字体，其余来自系统。': 'The first three are bundled; the rest come from this device.',
+  'DSEG7 LCD（数码管）': 'DSEG7 LCD (digital segment)',
+  '前四种为内置字体，其余来自系统。': 'The first four are bundled; the rest come from this device.',
+  '数码管颜色': 'Digital segment color',
+  '数码管绿': 'Digital green',
+  '数码管橙': 'Digital orange',
+  '对焦屏标线（AF 括号、测光圆弧与中心对焦框）': 'Viewfinder marks (AF brackets, metering arcs & center frame)',
+  '取景构图网格（OVF 网格线）': 'Viewfinder grid (OVF grid lines)',
+  'Logo 大小': 'Logo size',
+  '恢复默认 Logo 大小': 'Reset logo size',
   '水印垂直位置': 'Watermark position',
   '底栏高度': 'Bottom bar height',
   '居中': 'Center',
   '恢复默认位置': 'Reset position',
   '恢复默认底栏高度': 'Reset bottom bar height',
-  '仅经典底栏模板使用此项。': 'Only used by the classic bottom bar.',
+  '仅带底栏 / 标题条的模板使用此项。': 'Only frames with a footer or title bar use this.',
   '负值上移，正值下移。': 'Negative moves up, positive moves down.',
   '照片 EXIF 水印与相框': 'Photo EXIF Watermark & Frame Studio',
   '沉浸光感': 'Immersive light',
@@ -174,35 +160,37 @@ const zhToEn: Record<string, string> = {
   '均衡': 'Balanced',
   '弱': 'Subtle',
   '主题色': 'Accent color',
+  '琥珀金': 'Amber gold',
+  '曙光橙': 'Dawn orange',
+  '青瓷绿': 'Celadon green',
+  '远峰蓝': 'Peak blue',
+  '绯红': 'Crimson',
+  '展开设置面板': 'Show settings panel',
+  '收起面板': 'Hide panel',
+  '收起列表': 'Hide list',
+  '快捷键': 'Shortcuts',
+  '开启后此照片将拥有独立相框与水印配置': 'Give this photo its own frame and watermark settings',
+  '画廊典藏展签': 'Museum label',
+  '现代街拍配方卡': 'Street recipe card',
+  '思源黑体 Noto Sans SC': 'Noto Sans SC',
+  '思源宋体 Noto Serif SC': 'Noto Serif SC',
   '氛围光跟随照片': 'Ambient light follows photo',
   '松开导入照片': 'Drop to import photos',
   '支持 JPG / PNG / WebP / TIFF，可多选': 'JPG / PNG / WebP / TIFF · multi-select',
   '键盘快捷键': 'Keyboard shortcuts',
-  '画廊居中': 'Center brand',
   '居中大标': 'Center brand',
   '电影宽银幕': 'Cinematic',
   '复古胶卷': 'Film roll',
-  '胶卷底片': 'Film roll',
   '中画幅胶片': 'Medium format',
-  '画廊极简展签': 'Museum matte',
-  '现代街拍双联': 'Street split',
   '反转片幻灯夹': 'Slide mount',
-  '暗房接触印样': 'Contact sheet',
-  '画廊微喷悬浮': 'Floating frame',
-  '胶片配方档案': 'Recipe card',
+  '单反取景器': 'DSLR Viewfinder',
   '自定义印章 / Logo': 'Custom logo / stamp',
-  '上传个人印章/Logo': 'Upload custom logo/stamp',
-  '清除自定义 Logo': 'Clear custom logo',
+  '清除自定义印章': 'Clear custom stamp',
+  '上传印章/Logo': 'Upload stamp / logo',
   '胶片模拟 / 配方标签': 'Film simulation label',
   '例如: Classic Chrome / Portra 400': 'e.g. Classic Chrome / Portra 400',
-  '导出预设': 'Export presets',
-  '导入预设': 'Import presets',
-  '预设导出成功': 'Presets exported successfully',
-  '预设导入成功': 'Presets imported successfully',
-  '预设文件格式不正确': 'Invalid preset file format',
   '仅对当前照片生效': 'Apply to current photo only',
   '全局统一配置': 'Apply to all photos',
-  '应用到全部照片': 'Apply to all photos',
   '打开所在文件夹': 'Open folder',
   '切换上一张 / 下一张照片': 'Previous / next photo',
   '按住查看原图，松开恢复': 'Hold to view original, release to restore',
@@ -210,8 +198,24 @@ const zhToEn: Record<string, string> = {
   '从列表移除当前照片': 'Remove current photo from list',
   '显示 / 隐藏本卡片': 'Show / hide this card',
   '关闭弹窗': 'Close dialog',
-  '已移除 ': 'Removed ',
   '打开文件夹失败: ': 'Failed to open folder: ',
+  '正在恢复上次会话...': 'Restoring last session...',
+  '无 EXIF': 'No EXIF',
+  ' [独立配置]': ' [own settings]',
+  '已跳过 ': 'Skipped ',
+  ' 张重复照片': ' duplicate photo(s)',
+  '自定义 Logo 读取失败': 'Failed to read custom logo',
+  '设置保存失败': 'Failed to save settings',
+  '已清除自定义 Logo': 'Custom logo cleared',
+  '已启用仅对当前照片微调': 'Fine-tuning this photo only',
+  // Whole-sentence keys must exist on their own: the shorter '全局统一配置'
+  // entry would otherwise substring-replace inside this sentence and garble it.
+  '已切换回全局统一配置': 'Switched back to global settings',
+  '画布编码失败': 'Canvas encoding failed',
+  '正在导出中，请稍候': 'Export in progress, please wait',
+  '部分文件解析失败': 'Some files failed to parse',
+  '导入失败: ': 'Import failed: ',
+  ' 张照片无法解析': ' photo(s) could not be parsed',
 };
 
 export function t(key: string, params?: Record<string, any>): string {
@@ -249,6 +253,16 @@ export function translateText(input: string): string {
 const originalText = new WeakMap<Text, string>();
 const originalAttrs = new WeakMap<Element, Map<string, string>>();
 
+/**
+ * Subtrees holding runtime/user data (photo list, toasts, progress and confirm
+ * dialogs) must be excluded from bulk substring translation: dictionary keys
+ * like '张' or '取消' would otherwise rewrite filenames such as
+ * "张3-取消.jpg" when switching to English. Mark them with data-i18n-skip.
+ */
+function isI18nSkipped(el: Element | null): boolean {
+  return !!el && !!el.closest('[data-i18n-skip]');
+}
+
 export function applyLanguage() {
   const lang = getStoredLang();
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
@@ -258,21 +272,25 @@ export function applyLanguage() {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
-    if (skip && node.parentElement && skip.contains(node.parentElement)) continue;
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (skip && skip.contains(parent)) continue;
+    if (isI18nSkipped(parent)) continue;
     if (!originalText.has(node)) originalText.set(node, node.nodeValue || '');
     const original = originalText.get(node)!;
     node.nodeValue = lang === 'en' ? translateText(original) : original;
   }
 
-  const attrs = Array.from(document.querySelectorAll<HTMLElement>('[placeholder], [title]'));
+  const attrs = Array.from(document.querySelectorAll<HTMLElement>('[placeholder], [title], [aria-label]'));
   for (const el of attrs) {
     if (skip && skip.contains(el)) continue;
+    if (isI18nSkipped(el)) continue;
     let map = originalAttrs.get(el);
     if (!map) {
       map = new Map<string, string>();
       originalAttrs.set(el, map);
     }
-    for (const attr of ['placeholder', 'title'] as const) {
+    for (const attr of ['placeholder', 'title', 'aria-label'] as const) {
       const current = el.getAttribute(attr);
       if (current === null) continue;
       if (!map.has(attr)) map.set(attr, current);

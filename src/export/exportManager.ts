@@ -10,6 +10,9 @@ import { t } from '../i18n';
 export class ExportManager {
   private showToastFn: (msg: string, type?: 'success' | 'error' | 'info', action?: { label: string; onClick: () => void }) => void;
   private exportCancelled = false;
+  /** Re-entrancy guard: a second export while one runs would open duplicate
+   *  save dialogs and interleave the shared progress modal. */
+  private isExporting = false;
 
   constructor(showToastFn: (msg: string, type?: 'success' | 'error' | 'info', action?: { label: string; onClick: () => void }) => void) {
     this.showToastFn = showToastFn;
@@ -26,6 +29,19 @@ export class ExportManager {
   }
 
   public async exportCurrent() {
+    if (this.isExporting) {
+      this.showToastFn(t('正在导出中，请稍候'), 'info');
+      return;
+    }
+    this.isExporting = true;
+    try {
+      await this.exportCurrentInner();
+    } finally {
+      this.isExporting = false;
+    }
+  }
+
+  private async exportCurrentInner() {
     const photo = store.getActivePhoto();
     if (!photo) {
       this.showToastFn(t('当前没有选中任何照片'), 'info');
@@ -57,8 +73,8 @@ export class ExportManager {
       const config = store.getActiveConfig();
       await renderPhotoFrame(fullImg, photo.exif, config, exportCanvas);
 
-      // Clean up original image from memory immediately
-      fullImg.src = '';
+      // Drop the reference and let GC reclaim the decoded original; setting
+      // src='' would make the webview fetch the document URL as an image.
       fullImg = null;
 
       this.showProgressModal(
@@ -67,12 +83,12 @@ export class ExportManager {
         85
       );
 
-      const binaryData = await this.canvasToUint8Array(exportCanvas, format, quality);
+      const encoded = await this.canvasToBase64(exportCanvas, format, quality);
 
       // Call binary Tauri command with source_path for EXIF/ICC preservation!
       await invoke('save_rendered_photo_binary', {
         outputPath: savePath,
-        data: Array.from(binaryData),
+        dataBase64: encoded,
         format,
         quality,
         sourcePath: photo.path,
@@ -102,6 +118,25 @@ export class ExportManager {
       return;
     }
 
+    if (this.isExporting) {
+      this.showToastFn(t('正在导出中，请稍候'), 'info');
+      return;
+    }
+    this.isExporting = true;
+    try {
+      await this.batchExportInner();
+    } finally {
+      this.isExporting = false;
+    }
+  }
+
+  private async batchExportInner() {
+    const photos = store.photos;
+    if (photos.length === 0) {
+      this.showToastFn(t('列表为空，请先添加照片'), 'info');
+      return;
+    }
+
     if (!isTauri()) {
       await this.batchExportBrowser();
       return;
@@ -118,7 +153,7 @@ export class ExportManager {
     try {
       this.showProgressModal(t('准备批量导出...'), `${t('共 ')}${photos.length}${t('张照片')}`, 5, true);
       const cancelBtn = document.getElementById('btn-progress-cancel');
-      if (cancelBtn) cancelBtn.style.display = 'block';
+      if (cancelBtn) cancelBtn.hidden = false;
 
       const exportCanvas = document.createElement('canvas');
 
@@ -129,11 +164,10 @@ export class ExportManager {
         }
 
         const item = photos[i];
-        this.showProgressModal(
+        this.updateBatchProgress(
           t('正在渲染照片...'),
           `(${i + 1}/${photos.length}) ${item.filename}`,
-          Math.round(((i + 1) / photos.length) * 65),
-          true
+          Math.round(((i + 1) / photos.length) * 65)
         );
 
         let fullImg: HTMLImageElement | null = null;
@@ -143,25 +177,23 @@ export class ExportManager {
           const config = item.configOverride ? { ...store.globalConfig, ...item.configOverride } : store.globalConfig;
           await renderPhotoFrame(fullImg, item.exif, config, exportCanvas);
 
-          // Promptly release image handle
-          fullImg.src = '';
+          // Promptly release image handle (drop the reference, not src='')
           fullImg = null;
 
           const outName = this.buildOutputName(item, i);
           const outPath = await this.resolveUniqueOutputPath(outputDir, outName);
 
-          this.showProgressModal(
+          this.updateBatchProgress(
             t('正在写入文件...'),
             `(${i + 1}/${photos.length}) ${item.filename}`,
-            70 + Math.round(((i + 1) / photos.length) * 25),
-            true
+            70 + Math.round(((i + 1) / photos.length) * 25)
           );
 
-          const binaryData = await this.canvasToUint8Array(exportCanvas, format, quality);
+          const encoded = await this.canvasToBase64(exportCanvas, format, quality);
 
           await invoke('save_rendered_photo_binary', {
             outputPath: outPath,
-            data: Array.from(binaryData),
+            dataBase64: encoded,
             format,
             quality,
             sourcePath: item.path,
@@ -170,7 +202,6 @@ export class ExportManager {
           successCount++;
         } catch (err) {
           if (fullImg) {
-            fullImg.src = '';
             fullImg = null;
           }
           failures.push({ filename: item.filename, error: String(err) });
@@ -214,10 +245,9 @@ export class ExportManager {
       const config = store.getActiveConfig();
       await renderPhotoFrame(img, item.exif, config, canvas);
 
-      img.src = '';
-
       const blob = await this.canvasToBlob(canvas, format, quality);
-      if (blob) this.downloadBlob(blob, defaultName);
+      if (!blob) throw new Error(t('画布编码失败'));
+      this.downloadBlob(blob, defaultName);
       this.showToastFn(`${t('已保存 (')}${canvas.width}×${canvas.height}): ${defaultName}`, 'success');
     } catch (err) {
       this.showToastFn(`${t('导出失败: ')}${err}`, 'error');
@@ -230,25 +260,60 @@ export class ExportManager {
     const photos = store.photos;
     const { format, quality } = store.exportSettings;
     let ok = 0;
-    this.showProgressModal(t('准备批量导出...'), `${t('共 ')}${photos.length}${t('张照片')}`, 5);
+    const failures: { filename: string; error: string }[] = [];
+    this.exportCancelled = false;
 
     try {
-      for (let i = 0; i < photos.length; i++) {
-        const item = photos[i];
-        if (!item.sourceFile) continue;
-        const img = await this.loadImageFromFile(item.sourceFile);
-        const canvas = document.createElement('canvas');
-        const config = item.configOverride ? { ...store.globalConfig, ...item.configOverride } : store.globalConfig;
-        await renderPhotoFrame(img, item.exif, config, canvas);
-        img.src = '';
+      this.showProgressModal(t('准备批量导出...'), `${t('共 ')}${photos.length}${t('张照片')}`, 5, true);
 
-        const blob = await this.canvasToBlob(canvas, format, quality);
-        const outName = this.buildOutputName(item, i);
-        if (blob) this.downloadBlob(blob, outName);
-        ok++;
-        await new Promise((r) => setTimeout(r, 200));
+      // Mirror the Tauri batch loop: per-photo failures must not abort the
+      // remaining exports, progress must move, and cancel must be available.
+      for (let i = 0; i < photos.length; i++) {
+        if (this.exportCancelled) {
+          this.showToastFn(`${t('已取消导出，完成 ')}${ok} / ${photos.length} ${t('张')}`, 'info');
+          return;
+        }
+
+        const item = photos[i];
+        this.updateBatchProgress(
+          t('正在渲染照片...'),
+          `(${i + 1}/${photos.length}) ${item.filename}`,
+          Math.round(((i + 1) / photos.length) * 65)
+        );
+
+        try {
+          if (!item.sourceFile) throw new Error(t('文件句柄缺失，请重新导入'));
+          const img = await this.loadImageFromFile(item.sourceFile);
+          const canvas = document.createElement('canvas');
+          const config = item.configOverride ? { ...store.globalConfig, ...item.configOverride } : store.globalConfig;
+          await renderPhotoFrame(img, item.exif, config, canvas);
+
+          const blob = await this.canvasToBlob(canvas, format, quality);
+          if (!blob) throw new Error(t('画布编码失败'));
+
+          this.updateBatchProgress(
+            t('正在写入文件...'),
+            `(${i + 1}/${photos.length}) ${item.filename}`,
+            70 + Math.round(((i + 1) / photos.length) * 25)
+          );
+          this.downloadBlob(blob, this.buildOutputName(item, i));
+          ok++;
+          await new Promise((r) => setTimeout(r, 200));
+        } catch (err) {
+          failures.push({ filename: item.filename, error: String(err) });
+        }
       }
-      this.showToastFn(`${t('批量导出完成: ')}${ok} / ${photos.length} ${t('张')}`, 'success');
+
+      if (this.exportCancelled) {
+        this.showToastFn(`${t('已取消导出，完成 ')}${ok} / ${photos.length} ${t('张')}`, 'info');
+        return;
+      }
+
+      if (failures.length === 0) {
+        this.showToastFn(`${t('批量导出完成: ')}${ok} / ${photos.length} ${t('张')}`, 'success');
+      } else {
+        this.showToastFn(`${t('部分照片导出失败')}: ${ok} 成功, ${failures.length} 失败`, 'error');
+      }
     } catch (err) {
       this.showToastFn(`${t('批量导出失败: ')}${err}`, 'error');
     } finally {
@@ -256,20 +321,33 @@ export class ExportManager {
     }
   }
 
+  /**
+   * Load the full-resolution original for export.
+   *
+   * Tauri fast path: the asset protocol serves the original file bytes (no
+   * base64 round-trip). Fallback: the Rust command decodes (and pre-rotates per
+   * EXIF) and returns a data URL. Both paths reject on error/timeout so a
+   * corrupt file surfaces as an export error instead of hanging the progress
+   * modal forever.
+   */
   private async loadFullImage(item: PhotoItem): Promise<HTMLImageElement> {
     const ext = (item.filename.split('.').pop() || '').toLowerCase();
     if (isTauri() && ['jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
       try {
         const img = new Image();
         img.crossOrigin = 'anonymous';
+        let timer: any = null;
+        const loaded = new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('asset load failed'));
+          timer = setTimeout(() => reject(new Error('asset timeout')), 8000);
+        });
         img.src = convertFileSrc(item.path);
-        await Promise.race([
-          new Promise((res, rej) => {
-            img.onload = () => res(null);
-            img.onerror = () => rej(new Error('asset load failed'));
-          }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('asset timeout')), 8000)),
-        ]);
+        try {
+          await loaded;
+        } finally {
+          if (timer !== null) clearTimeout(timer);
+        }
         return img;
       } catch {
         // fallback to Rust load
@@ -280,10 +358,30 @@ export class ExportManager {
       path: item.path,
       orientation: item.exif.orientation,
     });
-    const img = new Image();
-    img.src = fullResDataUrl;
-    await new Promise((res) => (img.onload = res));
-    return img;
+    return await this.loadImageFromDataUrl(fullResDataUrl);
+  }
+
+  /** Decode a data URL into an image, rejecting (never hanging) on failure. */
+  private loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(t('无法解码图片')));
+      }, 15000);
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (ok) resolve(img);
+        else reject(new Error(t('无法解码图片')));
+      };
+      img.onload = () => finish(true);
+      img.onerror = () => finish(false);
+      img.src = dataUrl;
+    });
   }
 
   private loadImageFromFile(file: File): Promise<HTMLImageElement> {
@@ -302,15 +400,31 @@ export class ExportManager {
     });
   }
 
-  private async canvasToUint8Array(
+  /**
+   * Encode the canvas in the requested output format as base64.
+   *
+   * Named Tauri IPC parameters are JSON-serialized, and a Uint8Array becomes a
+   * JSON array of one number per byte: an 8 MB export turned into ~29 MB of
+   * JSON and cost ~200 ms of main-thread work before Rust even started
+   * parsing it. Base64 is ~10 MB for the same payload and encodes off the main
+   * thread via FileReader; Rust decodes it with the base64 crate.
+   */
+  private async canvasToBase64(
     canvas: HTMLCanvasElement,
     format: 'jpeg' | 'png' | 'webp',
     quality: number
-  ): Promise<Uint8Array> {
+  ): Promise<string> {
     const blob = await this.canvasToBlob(canvas, format, quality);
     if (!blob) throw new Error('画布编码失败');
-    const buffer = await blob.arrayBuffer();
-    return new Uint8Array(buffer);
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error ?? new Error('base64 encode failed'));
+      reader.readAsDataURL(blob);
+    });
+    // Strip the "data:<mime>;base64," prefix; the command only wants the payload.
+    const comma = dataUrl.indexOf(',');
+    return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
   }
 
   private canvasToBlob(canvas: HTMLCanvasElement, format: string, quality: number): Promise<Blob | null> {
@@ -360,6 +474,16 @@ export class ExportManager {
     return await invoke('resolve_unique_path', { outputDir, filename });
   }
 
+  /**
+   * Batch progress update that stays hidden once the user has cancelled:
+   * without the guard the modal reappears for the in-flight photo after the
+   * cancel button already dismissed it.
+   */
+  private updateBatchProgress(title: string, status: string, percent: number) {
+    if (this.exportCancelled) return;
+    this.showProgressModal(title, status, percent, true);
+  }
+
   private showProgressModal(title: string, status: string, percent: number, showCancel = false) {
     const modal = document.getElementById('progress-modal');
     const titleEl = document.getElementById('progress-title');
@@ -368,16 +492,16 @@ export class ExportManager {
     const fillEl = document.getElementById('progress-fill');
     const cancelBtn = document.getElementById('btn-progress-cancel');
 
-    if (modal) modal.style.display = 'flex';
+    if (modal) modal.hidden = false;
     if (titleEl) titleEl.textContent = title;
     if (statusEl) statusEl.textContent = status;
     if (percentEl) percentEl.textContent = `${percent}%`;
     if (fillEl) fillEl.style.width = `${percent}%`;
-    if (cancelBtn) cancelBtn.style.display = showCancel ? 'block' : 'none';
+    if (cancelBtn) cancelBtn.hidden = !showCancel;
   }
 
   private hideProgressModal() {
     const modal = document.getElementById('progress-modal');
-    if (modal) modal.style.display = 'none';
+    if (modal) modal.hidden = true;
   }
 }

@@ -1,3 +1,5 @@
+import type { ModelMarkProvider } from './modelMarks';
+
 interface GlyphInfo {
   d: string;
   width: number;
@@ -41,6 +43,31 @@ export function isNikonCamera(make?: string, model?: string): boolean {
 }
 
 /**
+ * Model string as it should be typeset: the brand prefix and the EXIF firmware
+ * generation form (Z 6_2) are folded into what the body actually prints (Z 6II).
+ */
+export function formatModelText(raw: string): string {
+  return raw
+    .replace(/^NIKON_CORPORATION\s+/i, '')
+    .replace(/^NIKON\s+/i, '')
+    .trim()
+    .replace(/_2$/i, 'II')
+    .replace(/_3$/i, 'III')
+    .replace(/_II$/i, 'II')
+    .replace(/_III$/i, 'III')
+    .replace(/\s+II$/i, 'II')
+    .replace(/\s+III$/i, 'III');
+}
+
+/** Nikon as a model-mark provider — see modelMarks.ts for the contract. */
+export const nikonModelMarkProvider: ModelMarkProvider = {
+  id: 'nikon',
+  matches: (make, model, brandId) => isNikonCamera(make, model) || brandId === 'nikon',
+  load: (model, make, isDarkTheme) => loadNikonModelLogoImage(model, make, isDarkTheme),
+  formatModelText,
+};
+
+/**
  * 标准化并解析 Nikon 相机型号
  * 若机型不在官方支持库内（例如 COOLPIX 系列、Nikon 1 微单等），则返回 null 触发纯文本 fallback
  */
@@ -49,18 +76,7 @@ async function resolveNikonModel(rawModel?: string, rawMake?: string): Promise<N
 
   let text = (rawModel || '').trim();
   if (!text && rawMake) text = rawMake.trim();
-
-  // 去除常见品牌前缀
-  text = text.replace(/^NIKON\s+/i, '').replace(/^NIKON_CORPORATION\s+/i, '').trim();
-
-  // 标准化 EXIF 固件中的世代标识 (如 Z 6_2 -> Z 6II, Z 7_2 -> Z 7II, Z 6_3 -> Z 6III)
-  text = text
-    .replace(/_2$/i, 'II')
-    .replace(/_3$/i, 'III')
-    .replace(/_II$/i, 'II')
-    .replace(/_III$/i, 'III')
-    .replace(/\s+II$/i, 'II')
-    .replace(/\s+III$/i, 'III');
+  text = formatModelText(text);
 
   const normKey = text.replace(/[\s_\-]/g, '').toLowerCase();
 

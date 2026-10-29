@@ -1,31 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2B2D35"/>
-      <stop offset="1" stop-color="#16171D"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d1d25"/>
+      <stop offset="1" stop-color="#111116"/>
     </linearGradient>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#BFD3E4"/>
-      <stop offset="1" stop-color="#93AEC6"/>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e5b25a"/>
+      <stop offset="1" stop-color="#c8913b"/>
     </linearGradient>
-    <clipPath id="photo">
-      <rect x="31" y="28" width="66" height="46" rx="3"/>
+    <clipPath id="tileClip">
+      <rect x="0" y="0" width="1024" height="1024" rx="232"/>
     </clipPath>
+    <mask id="foldCut">
+      <rect x="0" y="0" width="1024" height="1024" fill="white"/>
+      <!-- clip the print's top-right corner on the fold line -->
+      <polygon points="620,172 852,172 852,404" fill="black"/>
+    </mask>
   </defs>
 
-  <rect x="1" y="1" width="126" height="126" rx="29" fill="url(#bg)"/>
-  <rect x="3" y="3" width="122" height="122" rx="27" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5"/>
+  <g clip-path="url(#tileClip)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#tile)"/>
 
-  <rect x="24" y="22" width="80" height="84" rx="8" fill="#F8F5EE"/>
+    <!-- the print: one solid gold mass -->
+    <rect x="172" y="172" width="680" height="680" rx="160"
+          fill="url(#gold)" mask="url(#foldCut)"/>
 
-  <g clip-path="url(#photo)">
-    <rect x="31" y="28" width="66" height="46" fill="url(#sky)"/>
-    <circle cx="77" cy="41" r="7.4" fill="#E9B966"/>
-    <path d="M31 74 L51 47 L66 64 L74 56 L97 74 Z" fill="#6D8499"/>
-    <path d="M31 74 L48 58 L60 70 L70 60 L97 74 Z" fill="#4F6478"/>
+    <!-- folded-back flap -->
+    <polygon points="620,172 852,404 620,404" fill="#a3742b"/>
+
+    <!-- the frame's counter: punched through to the tile -->
+    <rect x="436" y="436" width="152" height="152" rx="44" fill="#15151a"/>
   </g>
-
-  <rect x="31" y="80" width="30" height="4.5" rx="2.2" fill="#454A55"/>
-  <rect x="31" y="89.5" width="42" height="3.7" rx="1.85" fill="#C9CDD5"/>
-  <circle cx="92.8" cy="87.4" r="3.3" fill="#D4A24C"/>
 </svg>

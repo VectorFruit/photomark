@@ -1,11 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { store } from '../state/store';
 import { ExifData, PhotoItem, ParseProgressEvent, isTauri } from '../types';
 import { t } from '../i18n';
 
 const SESSION_KEY = 'photomark_last_session';
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|tiff?)$/i;
+
+function isImagePath(path: string): boolean {
+  return IMAGE_EXT_RE.test(path);
+}
 
 export class ImportManager {
   private fileInputEl: HTMLInputElement | null;
@@ -44,23 +51,39 @@ export class ImportManager {
         const { current, total, filename, percent } = event.payload;
         this.showProgressModal(t('正在解析照片 EXIF...'), `(${current}/${total}) ${filename}`, percent);
       });
+
+      // Files the Rust side could not parse are reported per batch; without
+      // this the user only sees "成功导入 X 张" with no hint anything failed.
+      void listen<string[]>('parse-failed', (event) => {
+        const names = Array.isArray(event.payload) ? event.payload : [];
+        if (names.length === 0) return;
+        const shown = names.slice(0, 5).join(', ');
+        const more = names.length > 5 ? ` …(+${names.length - 5})` : '';
+        this.showToastFn(`${t('部分文件解析失败')} (${names.length}): ${shown}${more}`, 'error');
+      });
     }
 
     // Drag & Drop
-    window.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      if (this.dropOverlayEl) this.dropOverlayEl.style.display = 'flex';
-    });
-    window.addEventListener('dragleave', (e) => {
-      if (e.relatedTarget === null && this.dropOverlayEl) {
-        this.dropOverlayEl.style.display = 'none';
-      }
-    });
-    window.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      if (this.dropOverlayEl) this.dropOverlayEl.style.display = 'none';
-      await this.handleFileDrop(e);
-    });
+    // Browser mode: standard DOM drop events carry usable File objects.
+    if (!isTauri()) {
+      window.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        this.showDropOverlay();
+      });
+      window.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget === null) this.hideDropOverlay();
+      });
+      window.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        this.hideDropOverlay();
+        await this.handleFileDrop(e);
+      });
+    } else {
+      // Tauri v2: the window takes over OS file drops (dragDropEnabled defaults
+      // to true), so DOM drop events never fire and File.path no longer exists.
+      // The real paths arrive through the webview drag-drop event instead.
+      void this.bindTauriDragDrop();
+    }
 
     // Save session on photo changes
     store.subscribe((e) => {
@@ -109,18 +132,47 @@ export class ImportManager {
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
 
-    if (!isTauri()) {
-      await this.importBrowserFiles(Array.from(files));
-      return;
-    }
+    // Browser mode only: in Tauri the drop is delivered via onDragDropEvent
+    // (see bindTauriDragDrop), because DOM drops never reach the page there.
+    await this.importBrowserFiles(Array.from(files));
+  }
 
-    const paths: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const p = (files[i] as any).path || files[i].name;
-      if (p) paths.push(p);
-    }
-    if (paths.length > 0) {
-      await this.importPaths(paths);
+  private showDropOverlay() {
+    if (this.dropOverlayEl) this.dropOverlayEl.hidden = false;
+  }
+
+  private hideDropOverlay() {
+    if (this.dropOverlayEl) this.dropOverlayEl.hidden = true;
+  }
+
+  /**
+   * Tauri v2 drag & drop: OS-level file drops are captured by the webview and
+   * surfaced as DragDropEvent payloads containing absolute file paths.
+   */
+  private async bindTauriDragDrop() {
+    try {
+      await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          this.showDropOverlay();
+          return;
+        }
+        if (payload.type === 'leave') {
+          this.hideDropOverlay();
+          return;
+        }
+        // payload.type === 'drop' — only this variant carries file paths.
+        this.hideDropOverlay();
+        const dropped = payload.paths ?? [];
+        const paths = dropped.filter((p: string) => isImagePath(p));
+        if (paths.length > 0) {
+          void this.importPaths(paths);
+        } else if (dropped.length > 0) {
+          this.showToastFn(t('没有可导入的图片文件'), 'info');
+        }
+      });
+    } catch (err) {
+      console.warn('Failed to bind Tauri drag-drop listener:', err);
     }
   }
 
@@ -129,11 +181,14 @@ export class ImportManager {
       this.showProgressModal(t('准备解析照片...'), t('正在读取文件列表...'), 5);
       const newItems: PhotoItem[] = await invoke('load_photos', { paths });
 
-      if (newItems.length > 0) {
-        store.addPhotos(newItems);
-        this.showToastFn(`${t('成功导入 ')}${newItems.length} ${t('张照片')}`, 'success');
-      } else {
+      const { added, skipped } = store.addPhotos(newItems);
+      if (added > 0) {
+        this.showToastFn(`${t('成功导入 ')}${added} ${t('张照片')}`, 'success');
+      } else if (skipped === 0) {
         this.showToastFn(t('没有可导入的图片文件'), 'info');
+      }
+      if (skipped > 0) {
+        this.showToastFn(`${t('已跳过 ')}${skipped}${t(' 张重复照片')}`, 'info');
       }
     } catch (err) {
       this.showToastFn(`${t('解析失败: ')}${err}`, 'error');
@@ -154,6 +209,7 @@ export class ImportManager {
 
     this.showProgressModal(t('正在解析照片 EXIF...'), `${t('共 ')}${imageFiles.length}${t('张照片')}`, 10);
     const newItems: PhotoItem[] = [];
+    let failed = 0;
 
     for (let i = 0; i < imageFiles.length; i++) {
       const file = imageFiles[i];
@@ -170,14 +226,23 @@ export class ImportManager {
           sourceFile: file,
         });
       } catch (err) {
+        failed++;
         console.warn('Browser parse error:', file.name, err);
       }
     }
 
     this.hideProgressModal();
-    if (newItems.length > 0) {
-      store.addPhotos(newItems);
-      this.showToastFn(`${t('成功导入 ')}${newItems.length} ${t('张照片')}`, 'success');
+    const { added, skipped } = store.addPhotos(newItems);
+    if (added > 0) {
+      this.showToastFn(`${t('成功导入 ')}${added} ${t('张照片')}`, 'success');
+    }
+    if (skipped > 0) {
+      this.showToastFn(`${t('已跳过 ')}${skipped}${t(' 张重复照片')}`, 'info');
+    }
+    // When nothing succeeded there would otherwise be zero feedback for the
+    // dropped files (the two branches above can both be silent).
+    if (added === 0 && skipped === 0 && failed > 0) {
+      this.showToastFn(`${t('导入失败: ')}${failed}${t(' 张照片无法解析')}`, 'error');
     }
   }
 
@@ -221,6 +286,16 @@ export class ImportManager {
     const dt = getTag(['DateTimeOriginal'], 36867);
     if (dt) exif.datetime = String(dt);
 
+    const expBias = this.exifToNumber(getTag(['ExposureBiasValue'], 37380));
+    if (expBias !== undefined) {
+      if (Math.abs(expBias) < 0.05) {
+        exif.exposure_bias = '0 EV';
+      } else {
+        const sign = expBias > 0 ? '+' : '';
+        exif.exposure_bias = `${sign}${expBias.toFixed(1)} EV`;
+      }
+    }
+
     return exif;
   }
 
@@ -237,22 +312,37 @@ export class ImportManager {
   private async makeThumbnail(file: File): Promise<string> {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    await new Promise((res, rej) => {
-      img.onload = res;
-      img.onerror = rej;
-      img.src = url;
-    });
-    const maxSide = 512;
-    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    c.getContext('2d')?.drawImage(img, 0, 0, w, h);
-    URL.revokeObjectURL(url);
-    img.src = '';
-    return c.toDataURL('image/jpeg', 0.82);
+    try {
+      // A truncated file can fire neither load nor error; without a timeout
+      // the progress modal hangs forever and stalls the whole import loop.
+      await new Promise<void>((res, rej) => {
+        const timer = setTimeout(() => rej(new Error('thumbnail decode timeout')), 10000);
+        const settle = (ok: boolean) => {
+          clearTimeout(timer);
+          if (ok) res();
+          else rej(new Error('thumbnail decode failed'));
+        };
+        img.onload = () => settle(true);
+        img.onerror = () => settle(false);
+        img.src = url;
+      });
+
+      const maxSide = 512;
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d')?.drawImage(img, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', 0.82);
+    } finally {
+      // Revoke on every path (success, decode error, timeout) — the error path
+      // used to leak the blob URL.
+      URL.revokeObjectURL(url);
+      img.onload = null;
+      img.onerror = null;
+    }
   }
 
   public persistSession() {
@@ -278,12 +368,24 @@ export class ImportManager {
     if (!Array.isArray(paths) || paths.length === 0) return;
 
     try {
-      this.showProgressModal('正在恢复上次会话...', `共 ${paths.length} 张照片`, 5);
+      this.showProgressModal(t('正在恢复上次会话...'), `${t('共 ')}${paths.length}${t('张照片')}`, 5);
       const items: PhotoItem[] = await invoke('load_photos', { paths });
+      // The restore is fire-and-forget and the invoke can take seconds on large
+      // folders; if the user dropped files in the meantime, replacing the list
+      // would silently discard their fresh imports.
+      if (store.photos.length > 0) return;
       if (items.length > 0) {
         store.setPhotos(items);
         const savedIdx = Math.max(0, Math.min(items.length - 1, saved?.activeIndex ?? 0));
         store.setActiveIndex(savedIdx);
+      } else {
+        // Every path in the session is gone: drop it silently so we don't
+        // re-read missing files on every launch.
+        try {
+          localStorage.removeItem(SESSION_KEY);
+        } catch {
+          // ignore
+        }
       }
     } catch {
       // best-effort
@@ -299,7 +401,7 @@ export class ImportManager {
       const families: string[] = await invoke('list_system_fonts');
       if (!Array.isArray(families) || families.length === 0) return;
 
-      const bundled = new Set(['Noto Sans SC', 'Noto Serif SC', 'Brass Mono']);
+      const bundled = new Set(['Noto Sans SC', 'Noto Serif SC', 'Brass Mono', 'DSEG7 Classic']);
       const optgroup = document.createElement('optgroup');
       optgroup.label = t('系统字体');
 
@@ -324,7 +426,7 @@ export class ImportManager {
     const percentEl = document.getElementById('progress-percent');
     const fillEl = document.getElementById('progress-fill');
 
-    if (modal) modal.style.display = 'flex';
+    if (modal) modal.hidden = false;
     if (titleEl) titleEl.textContent = title;
     if (statusEl) statusEl.textContent = status;
     if (percentEl) percentEl.textContent = `${percent}%`;
@@ -333,6 +435,6 @@ export class ImportManager {
 
   private hideProgressModal() {
     const modal = document.getElementById('progress-modal');
-    if (modal) modal.style.display = 'none';
+    if (modal) modal.hidden = true;
   }
 }

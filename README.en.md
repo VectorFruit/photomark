@@ -40,21 +40,27 @@ paru -S photomark
 - **Gallery border**: even margins with a centered caption at the bottom
 - **Polaroid**: retro instant-print style
 - **Minimal badge**: translucent capsule in the bottom-right corner
+- **Center brand**: gallery-label lockup, brand set large and centered
+- **Cinematic**: letterboxed with film-mark decoration
+- **Film roll / Medium format**: film base, sprockets and rebate markings
+- **Slide mount**: mounted 35mm slide
+- **Museum matte / Street recipe card**: two-column label and recipe card
+- **DSLR Viewfinder**: camera optical viewfinder with classic Nikon green LCD status strip (zeros styled as iconic lowercase 'o')
 
 ### Frame & settings
 
 - Backgrounds: white, dark, frosted blur, custom color
 - Adjustable: padding, bottom bar height, font size, font weight, corner radius, shadow, blur intensity, watermark vertical position
 - Display options: camera model, lens, exposure parameters, date, custom signature; focal length as physical / 35mm equivalent / both
-- Presets: 4 built-in combinations, plus save-your-own
-- Brand logos auto-detected from EXIF, or selected manually
-- Fonts: bundled Noto Sans SC / Noto Serif SC / Brass Mono, plus fonts installed on your system
+- Brand logos auto-detected from EXIF, or selected manually; Nikon models are set in the official model glyphs
+- Falls back to typeset model text when no glyph set exists
+- Fonts: bundled Noto Sans SC / Noto Serif SC / Brass Mono / DSEG7 LCD, plus fonts installed on your system
 
 ### Interface
 
 - Ambient light color follows the photo, three intensity levels, can be turned off
 - 5 accent palettes; light / dark themes with follow-system mode; Chinese / English
-- Collapsible photo list and settings panels; mouse-wheel zoom on the preview
+- Collapsible photo list and settings panels; Ctrl+wheel zooms the preview (plain wheel pans)
 - Keyboard shortcuts: ←/→ navigate, Space original, F fit, +/− zoom, E export, Delete remove, ? help
 - Restores the last photo list on launch
 
@@ -102,4 +108,4 @@ yarn tauri dev
 
 This project is licensed under [GPL-3.0](./LICENSE).
 
-Bundled fonts: [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC), [Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC), [Brass Mono](https://fonts.google.com/specimen/Brass+Mono) (SIL Open Font License).
+Bundled fonts: [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC), [Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC), [Brass Mono](https://fonts.google.com/specimen/Brass+Mono), [DSEG](https://www.keshikan.net/fonts-e.html) (SIL Open Font License).

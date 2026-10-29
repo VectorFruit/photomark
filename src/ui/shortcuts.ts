@@ -37,9 +37,15 @@ export class ShortcutsController {
 
   public toggleModal(show?: boolean) {
     if (!this.modalEl) return;
-    const isVisible = this.modalEl.style.display !== 'none';
-    const target = show !== undefined ? show : !isVisible;
-    this.modalEl.style.display = target ? 'flex' : 'none';
+    const target = show !== undefined ? show : this.modalEl.hidden;
+    this.modalEl.hidden = !target;
+  }
+
+  /** True while any modal overlay (confirm / progress / shortcuts) is open. */
+  private isModalOpen(): boolean {
+    return Array.from(document.querySelectorAll<HTMLElement>('.modal-overlay')).some(
+      (el) => !el.hidden
+    );
   }
 
   private bindEvents() {
@@ -53,7 +59,15 @@ export class ShortcutsController {
         return;
       }
 
-      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+      // While a modal is open only its own keys apply (Escape closes, ? toggles
+      // the shortcut sheet); global actions like export or compare must not
+      // fire behind a dialog.
+      const isToggleHelp = e.key === '?' || (e.shiftKey && e.key === '/');
+      if (this.isModalOpen() && e.key !== 'Escape' && !isToggleHelp) {
+        return;
+      }
+
+      if (isToggleHelp) {
         e.preventDefault();
         this.toggleModal();
       } else if (e.key === 'Escape') {
@@ -65,6 +79,12 @@ export class ShortcutsController {
         e.preventDefault();
         this.onNextPhoto();
       } else if (e.key === ' ' && !e.repeat) {
+        // A focused button/link activates on Space by itself; hijacking the
+        // key here (with preventDefault) would break pressing Space on e.g. a
+        // just-clicked Export button.
+        if (target.tagName === 'BUTTON' || target.tagName === 'A' || target.isContentEditable) {
+          return;
+        }
         e.preventDefault();
         this.onStartCompare();
       } else if (e.key === 'f' || e.key === 'F') {
@@ -88,10 +108,13 @@ export class ShortcutsController {
     });
 
     window.addEventListener('keyup', (e) => {
-      if (e.key === ' ') {
-        e.preventDefault();
-        this.onStopCompare();
-      }
+      if (e.key !== ' ') return;
+      const target = e.target as HTMLElement;
+      // Same exclusion as keydown: a focused button fires its click on Space
+      // keyup — swallowing that event would leave the button dead.
+      if (target.tagName === 'BUTTON' || target.tagName === 'A' || target.isContentEditable) return;
+      e.preventDefault();
+      this.onStopCompare();
     });
   }
 }

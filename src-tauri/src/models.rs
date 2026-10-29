@@ -29,20 +29,3 @@ pub struct PhotoInfo {
     /// asset protocol instead of hauling base64 over IPC.
     pub thumbnail_path: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BatchExportItem {
-    pub photo_path: String,
-    pub output_path: String,
-    pub base64_image: String,
-    pub format: String,
-    pub quality: u8,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExportResult {
-    pub success: bool,
-    pub source_path: String,
-    pub output_path: String,
-    pub error: Option<String>,
-}

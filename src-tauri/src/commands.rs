@@ -1,3 +1,5 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -5,8 +7,11 @@ use rayon::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use crate::exif_reader::read_exif_from_memory;
-use crate::image_engine::{generate_thumbnail_cached, load_full_image_data_url, save_base64_image, save_binary_image};
-use crate::models::{BatchExportItem, ExportResult, PhotoInfo};
+use crate::image_engine::{
+    generate_thumbnail_cached, load_full_image_data_url, prune_thumbnails, save_binary_image,
+    try_cached_thumbnail,
+};
+use crate::models::{ExifData, PhotoInfo};
 
 #[derive(Clone, Serialize)]
 pub struct ProgressEvent {
@@ -33,89 +38,200 @@ fn load_photos_blocking(app: AppHandle, paths: Vec<String>) -> Vec<PhotoInfo> {
         .ok()
         .map(|d| d.join("thumbnails"));
 
-    paths
-        .par_iter()
-        .filter_map(|p_str| {
-            let path = Path::new(p_str);
-            if !path.exists() || !path.is_file() {
-                return None;
+    // One import task holds the whole file bytes plus a fully decoded image
+    // (hundreds of MB for high-MP photos); cap the pool so a large batch
+    // cannot transiently allocate that once per core.
+    let max_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 4);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(max_threads).build();
+
+    let process = |p_str: &String| -> Result<PhotoInfo, String> {
+        let outcome = process_photo_path(p_str, thumb_cache_dir.as_deref());
+
+        // Progress counts every processed path — failures included — or the
+        // bar plateaus below 100% whenever anything fails.
+        let curr = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        let percent = ((curr as f64 / total as f64) * 100.0).round() as u8;
+        let filename = Path::new(p_str)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| p_str.clone());
+        let _ = app.emit(
+            "parse-progress",
+            ProgressEvent {
+                current: curr,
+                total,
+                filename,
+                percent,
+            },
+        );
+
+        outcome
+    };
+
+    let outcomes: Vec<Result<PhotoInfo, String>> = match &pool {
+        Ok(pool) => pool.install(|| paths.par_iter().map(process).collect()),
+        Err(_) => paths.iter().map(process).collect(),
+    };
+
+    let (oks, failures): (Vec<Result<PhotoInfo, String>>, Vec<Result<PhotoInfo, String>>) =
+        outcomes.into_iter().partition(|r| r.is_ok());
+
+    // One bounded-cache sweep per import batch (not per photo). The engine
+    // owns the "thumbnails" subdirectory name — pass the same cache root the
+    // thumbnail generator gets.
+    if let Some(dir) = &thumb_cache_dir {
+        prune_thumbnails(dir);
+    }
+
+    if !failures.is_empty() {
+        // Frontend surfaces these as a toast; report file names, not paths.
+        let names: Vec<String> = failures
+            .into_iter()
+            .filter_map(|r| r.err())
+            .map(|msg| {
+                Path::new(&msg)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or(msg)
+            })
+            .collect();
+        let _ = app.emit("parse-failed", names);
+    }
+
+    oks.into_iter().filter_map(|r| r.ok()).collect()
+}
+
+/// EXIF lives in the APP1/TIFF header near the start of the file; reading this
+/// much covers every camera file in practice. XMP extraction scans the same
+/// window (see exif_reader::XMP_SCAN_BYTES).
+const EXIF_HEAD_BYTES: u64 = 512 * 1024;
+
+/// Parse EXIF from just the file head. Falls back to a full read when the head
+/// contains no usable EXIF — a truncated container can hide a late segment.
+fn read_exif_from_head(path: &Path) -> ExifData {
+    use std::io::Read;
+
+    let mut head = Vec::new();
+    let head_ok = std::fs::File::open(path)
+        .and_then(|file| file.take(EXIF_HEAD_BYTES).read_to_end(&mut head))
+        .is_ok();
+    if !head_ok {
+        return ExifData::default();
+    }
+
+    let exif = read_exif_from_memory(&head);
+    if exif.make.is_none() && exif.model.is_none() && exif.datetime.is_none() {
+        if let Ok(data) = std::fs::read(path) {
+            return read_exif_from_memory(&data);
+        }
+    }
+    exif
+}
+
+/// Parse a single photo file. `Err` carries the file path (the caller reduces
+/// it to a file name for the failure report).
+fn process_photo_path(p_str: &String, thumb_cache_dir: Option<&Path>) -> Result<PhotoInfo, String> {
+    let path = Path::new(p_str);
+    if !path.exists() || !path.is_file() {
+        return Err(p_str.clone());
+    }
+
+    let filename = path
+        .file_name()
+        .ok_or_else(|| p_str.clone())?
+        .to_string_lossy()
+        .to_string();
+    let metadata = std::fs::metadata(path).map_err(|_| p_str.clone())?;
+    let size_bytes = metadata.len();
+    let mtime_secs = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // Warm cache: the original file is only needed for EXIF here, so read a
+    // small head instead of the whole (possibly 25 MB) file. Session restore
+    // of a large folder used to re-read every original just to find that the
+    // thumbnail was already cached.
+    if let Some(dir) = thumb_cache_dir {
+        if let Some((thumbnail_data_url, thumbnail_path, w, h)) =
+            try_cached_thumbnail(dir, p_str, size_bytes, mtime_secs)
+        {
+            let mut exif = read_exif_from_head(path);
+            if exif.width.is_none() && w > 0 {
+                exif.width = Some(w);
             }
-
-            let filename = path.file_name()?.to_string_lossy().to_string();
-            let metadata = std::fs::metadata(path).ok()?;
-            let size_bytes = metadata.len();
-            let mtime_secs = metadata
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-
-            // Single read: EXIF, XMP and decode all work off this buffer.
-            let data = match std::fs::read(path) {
-                Ok(d) => d,
-                Err(_) => return None,
-            };
-
-            // 1. Read EXIF
-            let mut exif = read_exif_from_memory(&data);
-
-            // 2. Thumbnail: encode once into the on-disk cache (warm cache
-            //    skips decode + encode), deliver as a base64 data URL over IPC.
-            let (thumbnail_data_url, _thumbnail_path, w, h) = match &thumb_cache_dir {
-                Some(dir) => match generate_thumbnail_cached(
-                    &data,
-                    p_str,
-                    size_bytes,
-                    mtime_secs,
-                    dir,
-                    1440,
-                    exif.orientation,
-                ) {
-                    Ok((url, p, w, h)) => (Some(url), Some(p), Some(w), Some(h)),
-                    Err(_) => (None, None, None, None),
-                },
-                None => (None, None, None, None),
-            };
-
-            if exif.width.is_none() {
-                exif.width = w;
+            if exif.height.is_none() && h > 0 {
+                exif.height = Some(h);
             }
-            if exif.height.is_none() {
-                exif.height = h;
-            }
-
-            let id = format!("{}_{}", p_str, size_bytes);
-
-            let curr = counter.fetch_add(1, Ordering::SeqCst) + 1;
-            let percent = ((curr as f64 / total as f64) * 100.0).round() as u8;
-
-            let _ = app.emit(
-                "parse-progress",
-                ProgressEvent {
-                    current: curr,
-                    total,
-                    filename: filename.clone(),
-                    percent,
-                },
-            );
-
-            Some(PhotoInfo {
-                id,
+            return Ok(PhotoInfo {
+                id: format!("{}_{}", p_str, size_bytes),
                 path: p_str.clone(),
                 filename,
                 size_bytes,
                 exif,
-                thumbnail_data_url,
-                thumbnail_path: _thumbnail_path,
-            })
-        })
-        .collect()
+                thumbnail_data_url: Some(thumbnail_data_url),
+                thumbnail_path: Some(thumbnail_path),
+            });
+        }
+    }
+
+    // Cold path: single read — EXIF, XMP and decode all work off this buffer.
+    let data = std::fs::read(path).map_err(|_| p_str.clone())?;
+
+    // 1. Read EXIF
+    let mut exif = read_exif_from_memory(&data);
+    // 2. Thumbnail: encode once into the on-disk cache (warm cache
+    //    skips decode + encode), deliver as a base64 data URL over IPC.
+    let (thumbnail_data_url, _thumbnail_path, w, h) = match thumb_cache_dir {
+        Some(dir) => match generate_thumbnail_cached(
+            &data,
+            p_str,
+            size_bytes,
+            mtime_secs,
+            dir,
+            1440,
+            exif.orientation,
+        ) {
+            Ok((url, p, w, h)) => (Some(url), Some(p), Some(w), Some(h)),
+            Err(_) => (None, None, None, None),
+        },
+        None => (None, None, None, None),
+    };
+
+    // A zero dimension means "unknown" (e.g. unreadable dims sidecar) and must
+    // not override None — it would leak into {width}/{height} filename vars.
+    if exif.width.is_none() && w.unwrap_or(0) > 0 {
+        exif.width = w;
+    }
+    if exif.height.is_none() && h.unwrap_or(0) > 0 {
+        exif.height = h;
+    }
+
+    let id = format!("{}_{}", p_str, size_bytes);
+
+    Ok(PhotoInfo {
+        id,
+        path: p_str.clone(),
+        filename,
+        size_bytes,
+        exif,
+        thumbnail_data_url,
+        thumbnail_path: _thumbnail_path,
+    })
 }
 
 #[tauri::command]
 pub async fn load_full_photo(path: String, orientation: Option<u32>) -> Result<String, String> {
-    load_full_image_data_url(&path, orientation)
+    // Full decode + q100 re-encode + base64 block for seconds on big files;
+    // keep that off the async runtime exactly like load_photos does.
+    tauri::async_runtime::spawn_blocking(move || load_full_image_data_url(&path, orientation))
+        .await
+        .map_err(|e| format!("load_full_photo task failed: {}", e))?
 }
 
 /// Enumerate installed system font family names (sorted, cached per process).
@@ -137,28 +253,25 @@ pub async fn list_system_fonts() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub async fn save_rendered_photo(
-    output_path: String,
-    base64_data: String,
-    format: String,
-    quality: u8,
-) -> Result<bool, String> {
-    save_base64_image(&output_path, &base64_data, &format, quality)?;
-    Ok(true)
-}
-
-#[tauri::command]
 pub async fn save_rendered_photo_binary(
     output_path: String,
-    data: Vec<u8>,
+    data_base64: String,
     format: String,
     quality: u8,
     source_path: Option<String>,
 ) -> Result<bool, String> {
-    save_binary_image(&output_path, &data, &format, quality, source_path.as_deref())?;
-    Ok(true)
+    // Base64 decode + metadata injection + disk write are all blocking work;
+    // keep them off the async runtime like the other heavy commands.
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let data = BASE64
+            .decode(data_base64.as_bytes())
+            .map_err(|e| format!("Failed to decode base64 image data: {}", e))?;
+        save_binary_image(&output_path, &data, &format, quality, source_path.as_deref())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("save_rendered_photo_binary task failed: {}", e))?
 }
-
 
 /// Resolve a non-conflicting output path inside `output_dir`.
 /// If `filename` already exists, append `(1)`, `(2)`, ... before the extension.
@@ -192,54 +305,6 @@ pub fn resolve_unique_path(output_dir: String, filename: String) -> Result<Strin
     }
 
     Err("无法为输出文件生成唯一名称（同名文件过多）".to_string())
-}
-
-#[tauri::command]
-pub async fn batch_export(app: AppHandle, items: Vec<BatchExportItem>) -> Result<Vec<ExportResult>, String> {
-    let total = items.len();
-    let counter = Arc::new(AtomicUsize::new(0));
-
-    let results: Vec<ExportResult> = items
-        .into_par_iter()
-        .map(|item| {
-            let filename = Path::new(&item.output_path)
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-
-            let res = match save_base64_image(&item.output_path, &item.base64_image, &item.format, item.quality) {
-                Ok(_) => ExportResult {
-                    success: true,
-                    source_path: item.photo_path,
-                    output_path: item.output_path,
-                    error: None,
-                },
-                Err(e) => ExportResult {
-                    success: false,
-                    source_path: item.photo_path,
-                    output_path: item.output_path,
-                    error: Some(e),
-                },
-            };
-
-            let curr = counter.fetch_add(1, Ordering::SeqCst) + 1;
-            let percent = ((curr as f64 / total as f64) * 100.0).round() as u8;
-
-            let _ = app.emit(
-                "batch-progress",
-                ProgressEvent {
-                    current: curr,
-                    total,
-                    filename,
-                    percent,
-                },
-            );
-
-            res
-        })
-        .collect();
-
-    Ok(results)
 }
 
 #[cfg(test)]

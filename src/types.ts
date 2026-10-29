@@ -54,10 +54,15 @@ export type FrameTemplateId =
   | 'museum_matte'
   | 'street_split'
   | 'slide_mount'
+  | 'viewfinder'
   // Legacy alias support for stored presets (normalized at runtime)
   | 'contact_sheet'
   | 'floating_frame'
-  | 'recipe_card';
+  | 'recipe_card'
+  | 'split_footer'
+  | 'center_footer'
+  | 'spec_strip'
+  | 'card';
 
 export type BackgroundType = 'white' | 'dark' | 'frosted_blur' | 'custom';
 
@@ -77,10 +82,11 @@ export interface FrameConfig {
   shadowRadius: number; // 0 to 50
   shadowOpacity: number; // 0 to 1
   borderRadius: number; // 0 to 40
-  blurIntensity: number; // 10 to 120
+  blurIntensity: number; // slider 0-100; maps onto blur strength 5-55 (see blurEngine)
   showLogo: boolean;
   selectedLogo: string; // 'auto', specific brand key, or 'custom'
   customLogoDataUrl?: string; // Custom uploaded stamp/logo
+  logoSizeScale?: number; // 0.5 to 2.0 (50% to 200%), default 1.0
   filmSimulation?: string; // Film simulation recipe or label (e.g. Classic Chrome)
   focalLengthMode: FocalLengthMode;
   customNote: string;
@@ -91,14 +97,13 @@ export interface FrameConfig {
   showLens: boolean;
   showParams: boolean;
   showDate: boolean;
-  showCustomNote: boolean;
 
   // Editable decorative markings — film_roll (empty string hides a marking)
   filmFrameNo: string; // rebate frame index, e.g. '24A'
   filmExp: string; // exposure counter, e.g. '24 · EXP 36' (empty falls back to real ISO)
   filmCode: string; // film stock code, e.g. '5063'
   showDxBarcode: boolean; // DX optical edge barcode
-  showNeighborFrames: boolean; // dimmed adjacent frame slivers above/below
+  showNeighborFrames: boolean; // dimmed neighbouring exposures bleeding in from the strip edges
   showLightLeak: boolean; // warm light-leak gradients over the strip
   showDateStamp: boolean; // orange point-and-shoot date imprint on the photo
 
@@ -106,6 +111,12 @@ export interface FrameConfig {
   cineMetaText: string; // top-right decorative meta, e.g. '180.0° · 24 FPS'
   showSoundTrack: boolean; // optical sound track waveform in bottom letterbox
   showFilmGrain: boolean; // fine grain overlay on the photo
+
+  // Viewfinder decor options
+  showAfBrackets: boolean; // Focusing screen marks (AF brackets, metering arcs & center AF frame)
+  showViewfinderGrid: boolean; // Focusing screen grid (etched hairlines at 1/6, 1/2, 5/6)
+  showExposureMeter: boolean; // Legacy — kept for stored presets; the viewfinder no longer draws it
+  viewfinderColor?: 'green' | 'orange';
 }
 
 export const DEFAULT_FRAME_CONFIG: FrameConfig = {
@@ -122,10 +133,11 @@ export const DEFAULT_FRAME_CONFIG: FrameConfig = {
   shadowRadius: 15,
   shadowOpacity: 0.28,
   borderRadius: 0,
-  blurIntensity: 55,
+  blurIntensity: 50,
   showLogo: true,
   selectedLogo: 'auto',
   customLogoDataUrl: '',
+  logoSizeScale: 1.0,
   filmSimulation: '',
   focalLengthMode: 'physical',
   customNote: '',
@@ -134,7 +146,6 @@ export const DEFAULT_FRAME_CONFIG: FrameConfig = {
   showLens: true,
   showParams: true,
   showDate: true,
-  showCustomNote: false,
   filmFrameNo: '24A',
   filmExp: '24 · EXP 36',
   filmCode: '5063',
@@ -145,14 +156,11 @@ export const DEFAULT_FRAME_CONFIG: FrameConfig = {
   cineMetaText: '180.0° · 24 FPS',
   showSoundTrack: true,
   showFilmGrain: true,
+  showAfBrackets: true,
+  showViewfinderGrid: true,
+  showExposureMeter: true,
+  viewfinderColor: 'green',
 };
-
-export interface ExportSettings {
-  format: 'jpeg' | 'png' | 'webp';
-  quality: number; // 70 to 100
-  isOriginalResolution: boolean;
-  outputDir: string;
-}
 
 export interface ParseProgressEvent {
   current: number;
