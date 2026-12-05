@@ -1,4 +1,10 @@
-import { ExifData, FocalLengthMode, FrameConfig } from '../types';
+import {
+  DEFAULT_VIEWFINDER_FONT_STYLE,
+  ExifData,
+  FocalLengthMode,
+  FrameConfig,
+  ViewfinderFontStyle,
+} from '../types';
 import { detectBrandId, loadLogoImage } from './logoManager';
 import { drawDeepFrostedBackground } from './blurEngine';
 import { hasModelMark, loadModelMark, modelMarkText } from './modelMarks';
@@ -220,6 +226,55 @@ const loadedFonts = new Set<string>();
  *  resolves natively in canvas and needs no loading. */
 const EMBEDDED_FONTS = ['Noto Sans SC', 'Noto Serif SC', 'Brass Mono', 'DSEG7 Classic'];
 
+/**
+ * Viewfinder font styles: the bundled faces each one needs, the stack for the
+ * clean-text meta line, and the Latin face shared by the small tag glyphs
+ * (ISO / inch mark). Bundled fonts keep the strip identical on every
+ * machine. 'classic' has no entry: it follows the template-wide font picker
+ * and the system UI stack, as before these styles existed.
+ */
+interface ViewfinderFontStyleSpec {
+  meta: string;
+  tag: string;
+  families: string[];
+}
+
+const VIEWFINDER_FONT_STYLES: Record<Exclude<ViewfinderFontStyle, 'classic'>, ViewfinderFontStyleSpec> = {
+  engraving_lite: {
+    meta: '"Barlow Semi Condensed", "Noto Sans SC"',
+    tag: '"Barlow Semi Condensed"',
+    families: ['Barlow Semi Condensed'],
+  },
+  engraving: {
+    meta: '"Barlow Semi Condensed", "Glow Sans SC", "Noto Sans SC"',
+    tag: '"Barlow Semi Condensed"',
+    families: ['Barlow Semi Condensed', 'Glow Sans SC'],
+  },
+  digital: {
+    meta: '"Rajdhani", "Glow Sans SC", "Noto Sans SC"',
+    tag: '"Rajdhani"',
+    families: ['Rajdhani', 'Glow Sans SC'],
+  },
+  readout: {
+    meta: '"Share Tech Mono", "Noto Sans SC"',
+    tag: '"Share Tech Mono"',
+    families: ['Share Tech Mono'],
+  },
+  brand: {
+    meta: '"Smiley Sans", "Noto Sans SC"',
+    tag: '"Smiley Sans"',
+    families: ['Smiley Sans'],
+  },
+};
+
+/** null for 'classic'. A missing key (config stored before the styles existed)
+ *  or an unknown one resolves to the default style. */
+function resolveViewfinderFontStyle(config: FrameConfig): ViewfinderFontStyleSpec | null {
+  const key = config.viewfinderFontStyle ?? DEFAULT_VIEWFINDER_FONT_STYLE;
+  if (key === 'classic') return null;
+  return VIEWFINDER_FONT_STYLES[key] ?? VIEWFINDER_FONT_STYLES[DEFAULT_VIEWFINDER_FONT_STYLE];
+}
+
 async function ensureFontsLoaded(config: FrameConfig): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return;
   const family = config.fontFamily || 'Noto Sans SC';
@@ -229,7 +284,12 @@ async function ensureFontsLoaded(config: FrameConfig): Promise<void> {
 
   const families: string[] = [];
   if (embedded) families.push(family);
-  if (viewfinder) families.push('DSEG7 Classic');
+  if (viewfinder) {
+    families.push('DSEG7 Classic');
+    for (const fam of resolveViewfinderFontStyle(config)?.families ?? []) {
+      if (!families.includes(fam)) families.push(fam);
+    }
+  }
 
   const weights = new Set<number>([config.fontWeight || 500, config.secondaryFontWeight || 400, 700]);
   const pending: Array<{ fam: string; weight: number }> = [];
@@ -3158,6 +3218,20 @@ function formatViewfinderAperture(exif: ExifData): string | null {
   return `F${toNikonLcd(raw.replace(/^[fFƒ]\/?/, ''))}`;
 }
 
+// Segment color presets for the LCD strip: lit segments, their bloom, and the
+// dimmer clean-text tone used by the watermark extras in the middle.
+const VIEWFINDER_LCD_PALETTES: Record<
+  NonNullable<FrameConfig['viewfinderColor']>,
+  { lcd: string; glow: string; text: string }
+> = {
+  green: { lcd: '#9ef01a', glow: 'rgba(158, 240, 26, 0.45)', text: '#8fe47a' },
+  orange: { lcd: '#ff9500', glow: 'rgba(255, 149, 0, 0.45)', text: '#ffaa33' },
+  // White LED: a cool white with a bluish halo. The halo is softer than the
+  // tinted presets so the thin seven-segment strokes stay crisp against the
+  // gaps between them.
+  white: { lcd: '#f2f5ff', glow: 'rgba(200, 216, 255, 0.34)', text: '#c5cad6' },
+};
+
 function renderViewfinderFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
@@ -3351,15 +3425,20 @@ function renderViewfinderFrame(
   }
 
   // 3. Bottom LCD Status Strip — real OVF readout layout:
-  //    left = shutter + underlined aperture, right = flash icons + ISO value with
-  //    stacked ISO/AUTO tag, middle = watermark extras (logo / model / lens / date / note).
+  //    left = shutter + aperture, right = ISO value with its tag plus the
+  //    flash-ready bolt on flash shots, middle = watermark extras (logo / model / lens / date / note).
   const fontSize = Math.max(Math.round(20 * fontScale), 13);
   const weight = config.fontWeight || 700;
-  const isOrange = config.viewfinderColor === 'orange';
-  const lcdColor = isOrange ? '#ff9500' : '#9ef01a';
-  const lcdShadowColor = isOrange ? 'rgba(255, 149, 0, 0.45)' : 'rgba(158, 240, 26, 0.45)';
-  const cleanTextColor = isOrange ? '#ffaa33' : '#8fe47a';
+  // Stored values that are not a preset key fall back to green
+  const lcdPalette =
+    VIEWFINDER_LCD_PALETTES[config.viewfinderColor ?? 'green'] ?? VIEWFINDER_LCD_PALETTES.green;
+  const lcdColor = lcdPalette.lcd;
+  const lcdShadowColor = lcdPalette.glow;
+  const cleanTextColor = lcdPalette.text;
 
+  // A font style swaps bundled faces into both the meta line and the tag
+  // glyphs; 'classic' keeps the template-wide font picker and system UI stack.
+  const fontStyle = resolveViewfinderFontStyle(config);
   const cleanFontFam = (config.fontFamily && config.fontFamily !== 'DSEG7 Classic')
     ? config.fontFamily
     : 'Noto Sans SC, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
@@ -3369,10 +3448,13 @@ function renderViewfinderFrame(
   const midY = imgH + barHeight / 2 + vShift;
 
   const lcdFont = `italic ${weight} ${fontSize}px 'DSEG7 Classic', 'Brass Mono', monospace`;
-  const unitFont = `italic 700 ${Math.max(Math.round(fontSize * 0.60), 9)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif`;
-  const isoTagFont = `700 ${Math.max(Math.round(fontSize * 0.42), 8)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif`;
-  const metaFont = `700 ${Math.max(Math.round(fontSize * 0.76), 11)}px ${cleanFontFam}, sans-serif`;
-  const iconFont = `700 ${Math.max(Math.round(fontSize * 0.66), 10)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  const metaFam = fontStyle ? `${fontStyle.meta}, sans-serif` : `${cleanFontFam}, sans-serif`;
+  const tagFam = fontStyle
+    ? `${fontStyle.tag}, sans-serif`
+    : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+  const unitFont = `italic 700 ${Math.max(Math.round(fontSize * 0.60), 9)}px ${tagFam}`;
+  const isoTagFont = `700 ${Math.max(Math.round(fontSize * 0.42), 8)}px ${tagFam}`;
+  const metaFont = `700 ${Math.max(Math.round(fontSize * 0.76), 11)}px ${metaFam}`;
 
   ctx.fillStyle = lcdColor;
   ctx.shadowColor = lcdShadowColor;
@@ -3387,7 +3469,7 @@ function renderViewfinderFrame(
   const groupGap = Math.max(Math.round(24 * fontScale), 12);
   const tightGap = Math.max(Math.round(6 * fontScale), 4);
 
-  // Left cluster: shutter + underlined aperture
+  // Left cluster: shutter + aperture
   const shutter = config.showParams ? formatViewfinderShutter(exif) : null;
   const aperture = config.showParams ? formatViewfinderAperture(exif) : null;
 
@@ -3413,53 +3495,47 @@ function renderViewfinderFrame(
     ctx.shadowBlur = Math.max(1, Math.round(2 * fontScale));
     const apW = ctx.measureText(aperture).width;
     ctx.fillText(aperture, leftEndX, midY);
-    // Underline: the aperture-set mark shown on the real readout
-    ctx.fillRect(leftEndX, midY + Math.round(fontSize * 0.52), apW, etchW);
     leftEndX += apW;
   }
 
-  // Right cluster: flash "?" box + bolt, then ISO value with stacked ISO/AUTO tag
+  // Right cluster: ISO value with its ISO tag. The flash-ready bolt sits to the
+  // right only for flash shots: the real screen lights it while the flash is
+  // charged, and the EXIF Flash tag records whether the flash fired.
   let rightBoundX = canvasW - padRight;
   if (config.showParams && exif.iso) {
     const isoVal = toNikonLcd(exif.iso.replace(/^ISO\s*/i, '').trim());
 
-    const boxW = Math.max(Math.round(fontSize * 0.62), 11);
-    const boxH = Math.max(Math.round(fontSize * 0.7), 13);
-    const boxX = rightBoundX - boxW;
-    const boxY = midY - boxH / 2;
-    ctx.strokeStyle = lcdColor;
-    ctx.lineWidth = Math.max(1, Math.round(1.2 * fontScale));
-    ctx.stroke(roundedRectPath(boxX, boxY, boxW, boxH, Math.max(2, boxW * 0.22)));
-    ctx.font = iconFont;
-    ctx.textAlign = 'center';
-    ctx.fillText('?', boxX + boxW / 2, midY + 1);
-    ctx.textAlign = 'left';
-
-    const boltH = Math.max(Math.round(fontSize * 0.6), 11);
-    const boltW = Math.round(boltH * 0.58);
-    const boltX = boxX - tightGap - boltW;
-    const boltY = midY - boltH / 2;
-    const bolt = new Path2D();
-    bolt.moveTo(boltX + boltW * 0.55, boltY);
-    bolt.lineTo(boltX + boltW * 0.05, boltY + boltH * 0.55);
-    bolt.lineTo(boltX + boltW * 0.38, boltY + boltH * 0.55);
-    bolt.lineTo(boltX + boltW * 0.25, boltY + boltH);
-    bolt.lineTo(boltX + boltW * 0.85, boltY + boltH * 0.42);
-    bolt.lineTo(boltX + boltW * 0.5, boltY + boltH * 0.42);
-    bolt.closePath();
-    ctx.fill(bolt);
+    let isoRight = rightBoundX;
+    if (exif.flash_fired) {
+      const boltH = Math.max(Math.round(fontSize * 0.6), 11);
+      const boltW = Math.round(boltH * 0.58);
+      const boltX = isoRight - boltW;
+      const boltY = midY - boltH / 2;
+      const bolt = new Path2D();
+      bolt.moveTo(boltX + boltW * 0.55, boltY);
+      bolt.lineTo(boltX + boltW * 0.05, boltY + boltH * 0.55);
+      bolt.lineTo(boltX + boltW * 0.38, boltY + boltH * 0.55);
+      bolt.lineTo(boltX + boltW * 0.25, boltY + boltH);
+      bolt.lineTo(boltX + boltW * 0.85, boltY + boltH * 0.42);
+      bolt.lineTo(boltX + boltW * 0.5, boltY + boltH * 0.42);
+      bolt.closePath();
+      ctx.fill(bolt);
+      isoRight = boltX - groupGap;
+    }
 
     ctx.font = lcdFont;
     const isoW = ctx.measureText(isoVal).width;
-    const isoX = boltX - groupGap - isoW;
+    const isoX = isoRight - isoW;
     ctx.fillText(isoVal, isoX, midY);
 
     ctx.font = isoTagFont;
-    const tagW = Math.max(ctx.measureText('ISO').width, ctx.measureText('AUTO').width);
+    // On the real screen 'AUTO' lights up under 'ISO' only while Auto ISO is on.
+    // EXIF carries no reliable flag for that (edited exports lose the MakerNote
+    // that records it), so only 'ISO' is etched, in its top-row position, and the
+    // row below stays dark exactly as it does at a fixed ISO.
+    const tagW = ctx.measureText('ISO').width;
     const tagX = isoX - tightGap - tagW;
-    const tagShift = Math.round(fontSize * 0.21);
-    ctx.fillText('ISO', tagX, midY - tagShift);
-    ctx.fillText('AUTO', tagX, midY + tagShift);
+    ctx.fillText('ISO', tagX, midY - Math.round(fontSize * 0.21));
 
     rightBoundX = tagX;
   }

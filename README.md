@@ -55,6 +55,7 @@ paru -S photomark
 - 品牌 Logo 按 EXIF 自动匹配，也可手动指定；尼康机型会换成官方机型字形
 - 机型字形缺失时自动回退为排版型号文字
 - 字体：内置思源黑体 / 思源宋体 / Brass Mono / DSEG7 LCD，也可选用本机安装的字体
+- 单反取景器模板另有五组内置字体风格（Barlow Semi Condensed、Rajdhani、Share Tech Mono、未来荧黑、得意黑），数码管颜色可选绿 / 橙 / 白
 
 ### 界面
 
@@ -108,4 +109,4 @@ yarn tauri dev
 
 本项目基于 [GPL-3.0](./LICENSE) 协议开源。
 
-内置字体：[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)、[Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC)、[Brass Mono](https://fonts.google.com/specimen/Brass+Mono)、[DSEG](https://www.keshikan.net/fonts-e.html)（SIL Open Font License）。
+内置字体：[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)、[Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC)、[Brass Mono](https://fonts.google.com/specimen/Brass+Mono)、[DSEG](https://www.keshikan.net/fonts-e.html)、[Barlow Semi Condensed](https://fonts.google.com/specimen/Barlow+Semi+Condensed)、[Rajdhani](https://fonts.google.com/specimen/Rajdhani)、[Share Tech Mono](https://fonts.google.com/specimen/Share+Tech+Mono)、[未来荧黑 Glow Sans](https://github.com/welai/glow-sans)、[得意黑 Smiley Sans](https://github.com/atelier-anchor/smiley-sans)（SIL Open Font License）。

@@ -587,7 +587,24 @@
             <select id="cfg-viewfinder-color">
               <option value="green" selected>数码管绿</option>
               <option value="orange">数码管橙</option>
+              <option value="white">数码管白</option>
             </select>
+          </div>
+
+          <!-- Viewfinder Font Style -->
+          <div class="control-block" id="block-viewfinder-font-style" data-tpl="viewfinder" hidden>
+            <div class="control-row">
+              <span class="control-label">字体风格</span>
+            </div>
+            <select id="cfg-viewfinder-font-style">
+              <option value="engraving_lite" selected>轻量仪表 · Barlow + 思源黑体</option>
+              <option value="engraving">仪表 · Barlow + 未来荧黑</option>
+              <option value="digital">数显 · Rajdhani + 未来荧黑</option>
+              <option value="readout">读出 · Share Tech Mono 等宽</option>
+              <option value="brand">品牌 · 得意黑</option>
+              <option value="classic">经典 · 跟随上方「字体」</option>
+            </select>
+            <div class="export-note">除「经典」外，参数条文字使用内置字体，不受上方「字体」影响。</div>
           </div>
 
           <!-- Padding Slider -->

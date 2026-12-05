@@ -55,6 +55,7 @@ paru -S photomark
 - Brand logos auto-detected from EXIF, or selected manually; Nikon models are set in the official model glyphs
 - Falls back to typeset model text when no glyph set exists
 - Fonts: bundled Noto Sans SC / Noto Serif SC / Brass Mono / DSEG7 LCD, plus fonts installed on your system
+- The DSLR Viewfinder template adds five bundled font styles (Barlow Semi Condensed, Rajdhani, Share Tech Mono, Glow Sans, Smiley Sans), and its segment readout comes in green / orange / white
 
 ### Interface
 
@@ -108,4 +109,4 @@ yarn tauri dev
 
 This project is licensed under [GPL-3.0](./LICENSE).
 
-Bundled fonts: [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC), [Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC), [Brass Mono](https://fonts.google.com/specimen/Brass+Mono), [DSEG](https://www.keshikan.net/fonts-e.html) (SIL Open Font License).
+Bundled fonts: [Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC), [Noto Serif SC](https://fonts.google.com/noto/specimen/Noto+Serif+SC), [Brass Mono](https://fonts.google.com/specimen/Brass+Mono), [DSEG](https://www.keshikan.net/fonts-e.html), [Barlow Semi Condensed](https://fonts.google.com/specimen/Barlow+Semi+Condensed), [Rajdhani](https://fonts.google.com/specimen/Rajdhani), [Share Tech Mono](https://fonts.google.com/specimen/Share+Tech+Mono), [Glow Sans](https://github.com/welai/glow-sans), [Smiley Sans](https://github.com/atelier-anchor/smiley-sans) (SIL Open Font License).

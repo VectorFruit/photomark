@@ -277,6 +277,13 @@ export class ImportManager {
     const iso = this.exifToNumber(getTag(['ISO', 'PhotographicSensitivity'], 34855));
     if (iso !== undefined) exif.iso = `ISO ${iso}`;
 
+    // Bit 0 of the Flash tag says whether the flash fired. exifr hands the tag
+    // over as translated text ("Flash fired, …" / "Flash did not fire, …")
+    // unless asked otherwise, so accept both shapes.
+    const flash = getTag(['Flash'], 37385);
+    if (typeof flash === 'number') exif.flash_fired = (flash & 1) === 1;
+    else if (typeof flash === 'string') exif.flash_fired = /^flash fired/i.test(flash);
+
     const focal = this.exifToNumber(getTag(['FocalLength'], 37386));
     if (focal !== undefined) exif.focal_length = `${focal.toFixed(0)}mm`;
 

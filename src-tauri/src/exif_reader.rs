@@ -247,6 +247,15 @@ pub fn read_exif_from_memory(data: &[u8]) -> ExifData {
         }
     }
 
+    // Flash fired: bit 0 of the Flash tag. The viewfinder template lights its
+    // flash-ready mark only for flash shots.
+    if let Some(code) = exif
+        .get_field(Tag::Flash, In::PRIMARY)
+        .and_then(|field| field.value.get_uint(0))
+    {
+        exif_data.flash_fired = Some(code & 1 == 1);
+    }
+
     // Focal Length (Physical focal length of the lens)
     if let Some(field) = exif.get_field(Tag::FocalLength, In::PRIMARY) {
         match field.value {

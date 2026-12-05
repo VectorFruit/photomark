@@ -7,6 +7,7 @@ export interface ExifData {
   f_number?: string;
   exposure_time?: string;
   iso?: string;
+  flash_fired?: boolean; // EXIF Flash bit 0: the shot was taken with flash
   datetime?: string;
   exposure_bias?: string;
   width?: number;
@@ -68,6 +69,17 @@ export type BackgroundType = 'white' | 'dark' | 'frosted_blur' | 'custom';
 
 export type FocalLengthMode = 'physical' | 'equiv35mm' | 'both';
 
+/** Font style of the viewfinder status strip text (meta line + ISO tag). */
+export type ViewfinderFontStyle =
+  | 'engraving_lite' // Barlow Semi Condensed + Noto Sans SC
+  | 'engraving' // Barlow Semi Condensed + Glow Sans SC
+  | 'digital' // Rajdhani + Glow Sans SC
+  | 'readout' // Share Tech Mono + Noto Sans SC
+  | 'brand' // Smiley Sans
+  | 'classic'; // follows the template-wide font picker and the system UI font
+
+export const DEFAULT_VIEWFINDER_FONT_STYLE: Exclude<ViewfinderFontStyle, 'classic'> = 'engraving_lite';
+
 export interface FrameConfig {
   template: FrameTemplateId;
   backgroundType: BackgroundType;
@@ -116,7 +128,8 @@ export interface FrameConfig {
   showAfBrackets: boolean; // Focusing screen marks (AF brackets, metering arcs & center AF frame)
   showViewfinderGrid: boolean; // Focusing screen grid (etched hairlines at 1/6, 1/2, 5/6)
   showExposureMeter: boolean; // Legacy — kept for stored presets; the viewfinder no longer draws it
-  viewfinderColor?: 'green' | 'orange';
+  viewfinderColor?: 'green' | 'orange' | 'white';
+  viewfinderFontStyle?: ViewfinderFontStyle;
 }
 
 export const DEFAULT_FRAME_CONFIG: FrameConfig = {
@@ -160,6 +173,7 @@ export const DEFAULT_FRAME_CONFIG: FrameConfig = {
   showViewfinderGrid: true,
   showExposureMeter: true,
   viewfinderColor: 'green',
+  viewfinderFontStyle: DEFAULT_VIEWFINDER_FONT_STYLE,
 };
 
 export interface ParseProgressEvent {

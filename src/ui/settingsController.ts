@@ -1,5 +1,11 @@
 import { store } from '../state/store';
-import { BackgroundType, FrameTemplateId, isTauri } from '../types';
+import {
+  BackgroundType,
+  DEFAULT_VIEWFINDER_FONT_STYLE,
+  FrameTemplateId,
+  isTauri,
+  ViewfinderFontStyle,
+} from '../types';
 import { t } from '../i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
@@ -128,6 +134,10 @@ export class SettingsController {
     this.setCheckboxValue('cfg-show-viewfinder-grid', config.showViewfinderGrid ?? false);
     this.setCheckboxValue('cfg-show-exposure-meter', config.showExposureMeter ?? true);
     this.setInputValue('cfg-viewfinder-color', config.viewfinderColor || 'green');
+    this.setInputValue(
+      'cfg-viewfinder-font-style',
+      config.viewfinderFontStyle || DEFAULT_VIEWFINDER_FONT_STYLE
+    );
     this.setInputValue('cfg-logo-size', String(Math.round((config.logoSizeScale ?? 1.0) * 100)));
 
     // Custom Logo Section
@@ -406,6 +416,9 @@ export class SettingsController {
     this.bindCheckbox('cfg-show-viewfinder-grid', (v) => store.updateActiveConfig({ showViewfinderGrid: v }));
     this.bindCheckbox('cfg-show-exposure-meter', (v) => store.updateActiveConfig({ showExposureMeter: v }));
     this.bindSelect('cfg-viewfinder-color', (v) => store.updateActiveConfig({ viewfinderColor: v as any }));
+    this.bindSelect('cfg-viewfinder-font-style', (v) =>
+      store.updateActiveConfig({ viewfinderFontStyle: v as ViewfinderFontStyle })
+    );
 
     // Export Settings Controls
     const expQualitySlider = document.getElementById('export-quality') as HTMLInputElement | null;

@@ -10,6 +10,7 @@ pub struct ExifData {
     pub f_number: Option<String>,
     pub exposure_time: Option<String>,
     pub iso: Option<String>,
+    pub flash_fired: Option<bool>,
     pub datetime: Option<String>,
     pub exposure_bias: Option<String>,
     pub width: Option<u32>,
