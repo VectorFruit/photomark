@@ -23,7 +23,11 @@ Nikon Dual-System Typography & Vectorization Engine (Unified Edition with Offici
    - 罗马数字世代标 'II', 'III' (约 55%~59% 字高比)
    - 现代无衬线字母 'R' (源自 ZR.png)
    - 复古斜体手写衬线字母 'f' / 'F' (含 89px 下降部), 'c' (组合为 Z f / Z fc)
+   - 正体衬线小写 'c_roman' (源自 Z52C.png，与世代标 II 等高，用于 Z 5IIc)
+   - 新一代排版 (Z 5IIc, Z 70)：数字字高 283.1、世代标高 233.7、字距更疏，走专用拼装器
    - 存放于 z_glyphs/
+
+字形来源与矢量化：位图 -> 矢量用同目录的 trace_glyph.py (见其文件头说明)。
 """
 
 import os
@@ -41,6 +45,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image
+
+
+# ==============================================================================
+# 0. 与渲染端 (src/renderer/nikonTypography.ts) 保持一致的规则与常数
+# ==============================================================================
+
+# 固件把代际标写成 'Z 6_2' / 'Z 6_3'，机身印刷的是 'Z 6II' / 'Z 6III'；可带版本字母
+# ('Z 5_2C' -> 'Z 5IIC')。数字后面跟一个代际标就折算；裸数字不是代际标，'Z 3' 保持不变。
+GENERATION_MARK_RE = re.compile(r"(\d)(?:_([23])|_?\s*(II|III))(?![0-9])", re.IGNORECASE)
+
+NUMERAL_CAP = 264.0                      # 库内数字字形 ('5'/'7'/'0') 的平顶字高
+NEW_NUMERAL_SCALE = 283.07 / NUMERAL_CAP  # 新一代排版的数字字高 283.1
+NEW_ROMAN_SCALE = 233.68 / 211.64         # 新一代排版的世代标高 233.7 ('II' 字形高 211.64)
+
+
+def fold_generation_mark(text: str) -> str:
+    """'Z 6_2' -> 'Z 6II'，'Z 6_3' -> 'Z 6III'，'Z 5_2C' -> 'Z 5IIC'。"""
+    def repl(m: "re.Match[str]") -> str:
+        digit, numeral, roman = m.group(1), m.group(2), m.group(3)
+        return digit + (("II" if numeral == "2" else "III") if numeral else roman.upper())
+
+    return GENERATION_MARK_RE.sub(repl, text)
 
 
 # ==============================================================================
@@ -89,8 +115,8 @@ class NikonOfficialCatalog:
     ]
 
     BUILTIN_Z_SERIES = [
-        "Z 30", "Z 5", "Z 50", "Z 6", "Z 6II", "Z 7", "Z 7II", "Z 8", "Z 9",
-        "Z f", "Z fc", "Z50II", "Z5II", "Z6III", "ZR"
+        "Z 30", "Z 5", "Z 50", "Z 6", "Z 6II", "Z 7", "Z 7II", "Z 70", "Z 8", "Z 9",
+        "Z f", "Z fc", "Z50II", "Z5II", "Z5IIC", "Z6III", "ZR"
     ]
 
     def __init__(self):
@@ -176,7 +202,7 @@ class NikonOfficialCatalog:
         校验输入型号是否合法：
         返回: (is_valid, official_name, system_type, suggestions)
         """
-        norm_input = self.normalize_key(input_text)
+        norm_input = self.normalize_key(fold_generation_mark(input_text.strip()))
         if norm_input in self.normalized_map:
             official_name = self.normalized_map[norm_input]
             system_type = "z" if norm_input.startswith("z") else "d"
@@ -417,6 +443,11 @@ class NikonTypographySystem:
             return self._compose_zf(output_svg, fill_color)
         if clean_text.upper() in ["ZFC", "Z_FC"]:
             return self._compose_zfc(output_svg, fill_color)
+        # 新一代排版 (字距疏、数字更大)，常数量自官方图
+        if clean_text.upper() == "Z5IIC":
+            return self._compose_z5iic(output_svg, fill_color)
+        if clean_text.upper() == "Z70":
+            return self._compose_z70(output_svg, fill_color)
 
         # 现代无衬线型号 (Z9, Z8, Z7II, Z6III, Z5II, Z50, Z30, ZR)
         tokens = self._tokenize_z(clean_text)
@@ -561,6 +592,83 @@ class NikonTypographySystem:
                 f.write(svg)
         return svg
 
+    # --------------------------------------------------------------------------
+    # 新一代排版 (Z 5IIc / Z 70)
+    #
+    # 官方图把数字字高定在 283.1 (库内 '5'/'7'/'0' 字形来自 Z 50 / Z 7II 时代，字高
+    # 264.0)，世代标也更高，字距疏得多，所以不走通用拼装。下面的常数均用
+    # trace_glyph.py --measure 从官方图上量得：墨迹边之间的间距，ℤ = 395.67 高。
+    # --------------------------------------------------------------------------
+    @staticmethod
+    def _scaled_glyph(key: str, g_info: Dict[str, Any], x: float, y: float,
+                      scale: float = 1.0) -> str:
+        """库内一个字形，左上角置于 (x, y)，可整体缩放。"""
+        path_d = g_info["path_d"]
+        scaling = "" if scale == 1.0 else f" scale({scale:.5f})"
+        return (f'    <g id="z-glyph-{key}" transform="translate({x:.2f}, {y:.2f}){scaling}">\n'
+                f'      <path d="{path_d}" />\n'
+                f'    </g>')
+
+    @staticmethod
+    def _new_lockup_svg(lockup_id: str, nodes: List[str], ink_w: float, pad_x: float,
+                        fill_color: str) -> str:
+        """新一代排版的统一画框，与其它 Z 型号一致：两侧 pad_x，基线 Y = 415，总高 440。"""
+        view_w = ink_w + pad_x * 2
+        return f"""<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 {view_w:.2f} 440.00"
+     width="{view_w:.2f}" height="440.00">
+  <!-- Nikon Z Mirrorless Model: "{lockup_id}" | numerals at a 283.1 cap height, spaced per the official mark -->
+  <g id="{lockup_id}" transform="translate({pad_x:.2f}, 0)" fill="{fill_color}" fill-rule="evenodd">
+{chr(10).join(nodes)}
+  </g>
+</svg>"""
+
+    def _compose_z5iic(self, output_svg: Optional[str], fill_color: str) -> str:
+        """Nikon Z 5IIc：双线 ℤ + 放大的 '5' + 放大的世代标 'II' + 正体衬线 'c'"""
+        g_z, g_5, g_ii, g_c = (self.z_glyphs[k] for k in ("Z", "5", "II", "c_roman"))
+        pad_x, y_base = 25.0, 20.0 + 395.0
+
+        x_5 = g_z["width"] + 150.86                               # 墨迹间距 ℤ -> 5
+        x_ii = x_5 + g_5["width"] * NEW_NUMERAL_SCALE + 57.41     # 5 -> II
+        x_c = x_ii + g_ii["width"] * NEW_ROMAN_SCALE + 33.27      # II -> c
+        cap_top = y_base - NUMERAL_CAP * NEW_NUMERAL_SCALE
+
+        nodes = [
+            self._scaled_glyph("Z", g_z, 0.0, y_base - 395.0),
+            self._scaled_glyph("5", g_5, x_5, cap_top, NEW_NUMERAL_SCALE),
+            self._scaled_glyph("II", g_ii, x_ii,
+                               y_base - g_ii["height"] * NEW_ROMAN_SCALE, NEW_ROMAN_SCALE),
+            self._scaled_glyph("c_roman", g_c, x_c, y_base - g_c["height"]),
+        ]
+        svg = self._new_lockup_svg("nikon-Z5IIC", nodes, x_c + g_c["width"], pad_x, fill_color)
+        if output_svg:
+            with open(output_svg, "w", encoding="utf-8") as f:
+                f.write(svg)
+        return svg
+
+    def _compose_z70(self, output_svg: Optional[str], fill_color: str) -> str:
+        """Nikon Z 70：双线 ℤ + 放大的 '7'、'0'"""
+        g_z, g_7, g_0 = (self.z_glyphs[k] for k in ("Z", "7", "0"))
+        pad_x, y_base = 25.0, 20.0 + 395.0
+
+        x_7 = g_z["width"] + 137.02                               # 墨迹间距 ℤ -> 7
+        x_0 = x_7 + g_7["width"] * NEW_NUMERAL_SCALE + 41.24     # 7 -> 0
+        cap_top = y_base - NUMERAL_CAP * NEW_NUMERAL_SCALE
+        # '0' 两端都是圆的：紧包围盒顶部高出字高线 (高 - 字高)/2，上移这么多才对齐字高线
+        top_0 = cap_top - (g_0["height"] - NUMERAL_CAP) / 2 * NEW_NUMERAL_SCALE
+
+        nodes = [
+            self._scaled_glyph("Z", g_z, 0.0, y_base - 395.0),
+            self._scaled_glyph("7", g_7, x_7, cap_top, NEW_NUMERAL_SCALE),
+            self._scaled_glyph("0", g_0, x_0, top_0, NEW_NUMERAL_SCALE),
+        ]
+        svg = self._new_lockup_svg("nikon-Z70", nodes,
+                                   x_0 + g_0["width"] * NEW_NUMERAL_SCALE, pad_x, fill_color)
+        if output_svg:
+            with open(output_svg, "w", encoding="utf-8") as f:
+                f.write(svg)
+        return svg
+
 
 # ==============================================================================
 # 4. CLI 主函数
@@ -570,7 +678,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Nikon 全世代相机视觉排版与矢量化系统 (带 Nikon 官方下载中心合法型号鉴权)"
     )
-    parser.add_argument("-c", "--compose", type=str, default=None, help="拼装相机型号 (如: D850, D6, D5, D2Xs, D810A, D800E, Df, Z5II, Zf, Zfc, Z6III, Z9)")
+    parser.add_argument("-c", "--compose", type=str, default=None, help="拼装相机型号 (如: D850, D6, D5, D2Xs, D810A, D800E, Df, Z5II, Z5IIC, Z 70, Zf, Zfc, Z6III, Z9)")
     parser.add_argument("-o", "--output", type=str, default=None, help="输出 SVG 文件路径")
     parser.add_argument("-s", "--system", choices=["auto", "d", "z"], default="auto", help="强制指定排版系统 (默认: auto 智能自动识别)")
     parser.add_argument("-k", "--kerning", type=float, default=None, help="自定义字间距 (px)")
@@ -635,7 +743,9 @@ def main():
         print("💡 使用方式示例:")
         print("   python3 nikon_typography.py -c D850     # 拼装官方合法 D 系列型号")
         print("   python3 nikon_typography.py -c Z5II     # 拼装官方合法 Z 系列型号")
+        print("   python3 nikon_typography.py -c Z5IIC    # 新一代排版 (Z 5IIc，'Z 5_2C' 也可)")
         print("   python3 nikon_typography.py --list-official   # 查看所有官方收录合法型号")
+        print("   python3 trace_glyph.py --selftest          # 字形矢量化工具精度自测")
 
 
 if __name__ == "__main__":

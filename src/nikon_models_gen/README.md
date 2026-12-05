@@ -42,6 +42,7 @@
 │    • 世代标识：罗马数字衬线体 II, III                                       │
 │    • 电影/新世代字母：现代无衬线字母 R (源自 ZR.png)                         │
 │    • 复古微单系列：专属手写斜体衬线字母 f, c (用于 Z f 与 Z fc)               │
+│    • 新世代后缀：正体罗马衬线小写 c_roman (用于 Z 5IIc)                       │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -54,7 +55,10 @@
 * **D 系列数码单反照相机（官方收录全部 50 款机型）**：
   `D200`, `D2H`, `D2Hs`, `D2X`, `D2Xs`, `D3`, `D300`, `D300S`, `D3000`, `D3100`, `D3200`, `D3300`, `D3400`, `D3500`, `D3S`, `D3X`, `D4`, `D40`, `D40X`, `D4S`, `D5`, `D50`, `D500`, `D5000`, `D5100`, `D5200`, `D5300`, `D5500`, `D5600`, `D6`, `D60`, `D600`, `D610`, `D70`, `D70s`, `D700`, `D7000`, `D7100`, `D7200`, `D750`, `D7500`, `D780`, `D80`, `D800`, `D800E`, `D810`, `D810A`, `D850`, `D90`, `Df`
 * **Z 系列微单照相机 / 电影机（官方收录全部机型）**：
-  `Z 30`, `Z 5`, `Z 50`, `Z 6`, `Z 6II`, `Z 7`, `Z 7II`, `Z 8`, `Z 9`, `Z f`, `Z fc`, `Z50II`, `Z5II`, `Z6III`, `ZR`
+  `Z 30`, `Z 5`, `Z 50`, `Z 6`, `Z 6II`, `Z 7`, `Z 70`, `Z 7II`, `Z 8`, `Z 9`, `Z f`, `Z fc`, `Z50II`, `Z5II`, `Z5IIC`, `Z6III`, `ZR`
+
+> [!NOTE]
+> **2026-12 新增机型**：`Z5IIC`（Z 5IIc，2026-09 发布）已见于下载中心产品数据；`Z 70`（2026-12 发布）在下载中心尚未收录，暂由内置清单 `BUILTIN_Z_SERIES` 保留（前端对应 `nikonGlyphsData.ts` 的 `NIKON_OFFICIAL_MODELS`）。`--sync-official` 取在线数据与内置清单的并集，内置型号不会在同步时丢失。
 
 > [!IMPORTANT]
 > **官方白名单鉴权规则**：用户通过 CLI 请求生成型号时，系统默认进行合法性校验。若输入非官方型号（如 `D9999` 或 `Z99`），系统将**直接拒绝生成**并推荐最相似的官方合法型号。
@@ -67,6 +71,9 @@
 * **对齐画布标准高（Standard Canvas Height）**：$H_{\text{canvas}} = 413.00\text{ px}$
 * **统一基准底线（Baseline Position）**：位于画布 $Y = 403.00\text{ px}$
 * **复合路径填充规则**：统一采用 `fill-rule="evenodd"` 确保内外环与孔洞精准镂空。
+* **通用拼装比例**：平顶数字的字高线取 $264.00\text{ px}$，数字与世代标均以基线落位；`5` 底部圆弧、`0` 上下圆弧的自然出界按字形原样保留。
+* **新世代图稿比例（`Z 5IIc`、`Z 70` 专用拼装器）**：这两款官方图稿的数字字高为 $283.07\text{ px}$、罗马数字高为 $233.68\text{ px}$，比通用比例分别大约 7% 与 10%。拼装时库内数字字形乘 $283.07/264.00 \approx 1.07223$，`II` 乘 $233.68/211.64 \approx 1.10414$；`c_roman` 高 $233.64\text{ px}$，与放大后的 `II` 等高，直接落基线。`0` 上下均为圆弧，需再按「(字高 − 字高线) / 2」上提，使其圆弧顶与平顶数字的字高线对齐。
+* **字间距**：`Z 5IIc` 与 `Z 70` 的间距取自原图实测（字形网格单位，前一字形包围盒右边到后一字形包围盒左边）。`Z 5IIc`：ℤ→`5` 150.86，`5`→`II` 57.41，`II`→`c_roman` 33.27；`Z 70`：ℤ→`7` 137.02，`7`→`0` 41.24。
 
 ---
 
@@ -112,6 +119,7 @@
 | **`Z`** | `glyph_Z.svg` | `glyph_Z_aligned.svg` | `468.00 × 395.70` | 100% 大字高双线黑板体 ℤ 品牌标 |
 | **`f` / `F`** | `glyph_f.svg` | `glyph_f_aligned.svg` | `274.60 × 339.30` | 复古斜体衬线字母，含 89px 下降部 (Zfc.png) |
 | **`c`** | `glyph_c.svg` | `glyph_c_aligned.svg` | `169.70 × 185.20` | 复古斜体衬线字母，42% x-height 高度 (Zfc.png) |
+| **`c_roman`** | `glyph_c_roman.svg` | `glyph_c_roman_aligned.svg` | `170.60 × 233.64` | 59% 正体罗马衬线小写 c，Z 5IIc 后缀 (Z52C.png) |
 | **`0`** | `glyph_0.svg` | `glyph_0_aligned.svg` | `179.30 × 272.90` | 69% 现代无衬线实心跑道形数字 (Z50.png) |
 | **`3`** | `glyph_3.svg` | `glyph_3_aligned.svg` | `164.50 × 272.40` | 69% 现代无衬线实心平顶圆弧数字 (Z30.png) |
 | **`5`** | `glyph_5.svg` | `glyph_5_aligned.svg` | `157.20 × 268.30` | 68% 现代无衬线实心折笔数字 (Z50.png) |
@@ -133,9 +141,33 @@
 4. **平行双线线性回归与几何解析**
 5. **分层嵌套轮廓拓扑分析（Hierarchical Counter Extraction）**
 
+### 位图描摹工具 (`trace_glyph.py`)
+
+[`trace_glyph.py`](trace_glyph.py) 是面向新增字形的可复现描摹入口，把官方 Logo 裁图里的一个字形描成 4.2 节约定的「紧凑版 + 基线对齐版」SVG 对，并可同步进渲染端数据模块 `nikonGlyphsData.ts`。`c_roman` 即由它生成；`Z 5IIc` 的 `5`、`II` 与 `Z 70` 的 `7`、`0` 经比对与库内既有字形为同一设计，直接复用，未重复描摹。
+
+```text
+墨量覆盖率(背景→墨色轴投影) → 双三次上采样 ×8 → 高斯平滑 σ=4(上采样像素) → 50% 等值切割
+  → potrace 拟合三次曲线 → 换算到字形网格 → 紧凑版 + 基线对齐版 SVG → 同步 nikonGlyphsData.ts
+```
+
+```bash
+# 在 src/nikon_models_gen/ 下运行；源图为放在仓库根目录、已被 .gitignore 忽略的官方 Logo 裁图
+# 1) 量排版：各连通域在字形网格里的位置与间距，用来写拼装器的常数
+python3 trace_glyph.py --measure ../../Z52C.png
+# 2) 描一个字形（--comp 取 --measure 输出的序号），写出 SVG 并同步到前端字形数据
+python3 trace_glyph.py ../../Z52C.png --comp 3 --key c_roman --source-name Z52C.png
+# 3) 精度自测：对已知矢量描一遍，4 个亚像素相位取最差值
+python3 trace_glyph.py --selftest
+```
+
+每次描摹都会自检（与源图连通域的 IoU、写出的路径画回来源栅格后与 50% 轮廓的偏差），映射出错直接报错。精度边界（对已知矢量实测，单位源像素）：直边与圆弧 0.04 RMS；尖角削去 0.4~0.5；圆弧顶点最坏内偏 0.13（potrace 的顶点只能落在像素中心，提高上采样倍数可减小）。算法依据与参数说明见文件头注释。
+
 ---
 
 ## 六、 统一 CLI 排版工具使用指南 (`nikon_typography.py`)
+
+> [!NOTE]
+> 以下命令均在 `src/nikon_models_gen/` 目录下执行。字形目录（`d_glyphs/`、`z_glyphs/`）与官方型号缓存（`nikon_official_models.json`）都按**当前工作目录**解析，在仓库根目录运行会找不到任何字形。
 
 ### 1. 官方合法机型生成（默认严格校验）
 
@@ -154,6 +186,8 @@ python3 nikon_typography.py -c "Zf"    -o Zf.svg
 python3 nikon_typography.py -c "Zfc"   -o Zfc.svg
 python3 nikon_typography.py -c "Z6III" -o Z6III.svg
 python3 nikon_typography.py -c "Z7II"  -o Z7II.svg
+python3 nikon_typography.py -c "Z5IIC" -o Z5IIC.svg
+python3 nikon_typography.py -c "Z 70"  -o Z70.svg
 ```
 
 ### 2. 官方机型清单与在线同步

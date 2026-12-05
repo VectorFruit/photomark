@@ -43,6 +43,14 @@ export function isNikonCamera(make?: string, model?: string): boolean {
 }
 
 /**
+ * Firmware writes generation marks as `Z 6_2`, `Z 6_3`; the body prints `Z 6II`,
+ * `Z 6III`. The mark can carry a version letter (`Z 5_2C` → `Z 5IIC`), so it is
+ * folded wherever a numeral is followed by one. A bare numeral is not a mark:
+ * `Z 3` stays `Z 3`.
+ */
+const GENERATION_MARK = /(\d)(?:_([23])|_?\s*(II|III))(?![0-9])/gi;
+
+/**
  * Model string as it should be typeset: the brand prefix and the EXIF firmware
  * generation form (Z 6_2) are folded into what the body actually prints (Z 6II).
  */
@@ -51,12 +59,9 @@ export function formatModelText(raw: string): string {
     .replace(/^NIKON_CORPORATION\s+/i, '')
     .replace(/^NIKON\s+/i, '')
     .trim()
-    .replace(/_2$/i, 'II')
-    .replace(/_3$/i, 'III')
-    .replace(/_II$/i, 'II')
-    .replace(/_III$/i, 'III')
-    .replace(/\s+II$/i, 'II')
-    .replace(/\s+III$/i, 'III');
+    .replace(GENERATION_MARK, (_match, digit: string, numeral?: string, roman?: string) =>
+      digit + (numeral ? (numeral === '2' ? 'II' : 'III') : (roman ?? '').toUpperCase())
+    );
 }
 
 /** Nikon as a model-mark provider — see modelMarks.ts for the contract. */
@@ -207,6 +212,12 @@ export function composeNikonZ(g: NikonGlyphModule, modelName: string, fillColor:
   if (upper === 'ZFC' || upper === 'Z_FC') {
     return composeZfc(g, fillColor);
   }
+  if (upper === 'Z5IIC') {
+    return composeZ5IIc(g, fillColor);
+  }
+  if (upper === 'Z70') {
+    return composeZ70(g, fillColor);
+  }
 
   let t = cleanText.replace(/[\s_\-]/g, '');
   const tokens: string[] = [];
@@ -326,6 +337,76 @@ function composeZfc(g: NikonGlyphModule, fillColor: string): string {
     <g id="glyph-c" transform="translate(${posXC}, ${posYC})"><path d="${gC.d}" /></g>
   </g>
 </svg>`;
+}
+
+/**
+ * Lockups of the newer artwork (Z 5IIc, Z 70). It sets the numerals at a
+ * 283.1-unit cap height — against the 264.0 of the '5' / '7' / '0' glyphs, which
+ * were traced from the Z 50 / Z 7II-era marks — sets the generation mark taller
+ * too, and spaces everything far more openly, so these bypass the generic
+ * composer. Every number below is measured off the official artwork with
+ * nikon_models_gen/trace_glyph.py --measure: ink-edge gaps, Z = 395.67 tall.
+ */
+const NUMERAL_CAP = 264.0;
+const NEW_NUMERAL_SCALE = 283.07 / NUMERAL_CAP;
+const NEW_ROMAN_SCALE = 233.68 / 211.64;
+
+/** One library glyph with its top-left at (x, y), optionally rescaled. */
+function setGlyph(key: string, info: GlyphInfo, x: number, y: number, scale: number = 1): string {
+  const scaling = scale === 1 ? '' : ` scale(${scale.toFixed(5)})`;
+  return `<g id="z-glyph-${key}" transform="translate(${x.toFixed(2)}, ${y.toFixed(2)})${scaling}"><path d="${info.d}" /></g>`;
+}
+
+/** The frame every Z lockup shares: padX either side, baseline at Y = 415, 440 tall. */
+function zLockupSvg(id: string, nodes: string[], inkW: number, padX: number, fillColor: string): string {
+  const viewW = inkW + padX * 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW.toFixed(2)} 440.00" width="${viewW.toFixed(2)}" height="440.00">
+  <g id="${id}" transform="translate(${padX.toFixed(2)}, 0)" fill="${fillColor}" fill-rule="evenodd">
+    ${nodes.join('\n    ')}
+  </g>
+</svg>`;
+}
+
+function composeZ5IIc(g: NikonGlyphModule, fillColor: string): string {
+  const gZ = g.Z_GLYPHS['Z'];
+  const g5 = g.Z_GLYPHS['5'];
+  const gII = g.Z_GLYPHS['II'];
+  const gC = g.Z_GLYPHS['c_roman'];
+  const padX = 25.0;
+  const yBase = 20.0 + 395.0;
+
+  const x5 = gZ.width + 150.86;
+  const xII = x5 + g5.width * NEW_NUMERAL_SCALE + 57.41;
+  const xC = xII + gII.width * NEW_ROMAN_SCALE + 33.27;
+  const capTop = yBase - NUMERAL_CAP * NEW_NUMERAL_SCALE;
+
+  return zLockupSvg('nikon-Z5IIC', [
+    setGlyph('Z', gZ, 0, yBase - 395.0),
+    setGlyph('5', g5, x5, capTop, NEW_NUMERAL_SCALE),
+    setGlyph('II', gII, xII, yBase - gII.height * NEW_ROMAN_SCALE, NEW_ROMAN_SCALE),
+    setGlyph('c_roman', gC, xC, yBase - gC.height)
+  ], xC + gC.width, padX, fillColor);
+}
+
+function composeZ70(g: NikonGlyphModule, fillColor: string): string {
+  const gZ = g.Z_GLYPHS['Z'];
+  const g7 = g.Z_GLYPHS['7'];
+  const g0 = g.Z_GLYPHS['0'];
+  const padX = 25.0;
+  const yBase = 20.0 + 395.0;
+
+  const x7 = gZ.width + 137.02;
+  const x0 = x7 + g7.width * NEW_NUMERAL_SCALE + 41.24;
+  const capTop = yBase - NUMERAL_CAP * NEW_NUMERAL_SCALE;
+  // '0' is round at both ends: its tight box overshoots the cap line by half of
+  // (height - cap) at the top, so lift it by that much to keep the cap line.
+  const top0 = capTop - ((g0.height - NUMERAL_CAP) / 2) * NEW_NUMERAL_SCALE;
+
+  return zLockupSvg('nikon-Z70', [
+    setGlyph('Z', gZ, 0, yBase - 395.0),
+    setGlyph('7', g7, x7, capTop, NEW_NUMERAL_SCALE),
+    setGlyph('0', g0, x0, top0, NEW_NUMERAL_SCALE)
+  ], x0 + g0.width * NEW_NUMERAL_SCALE, padX, fillColor);
 }
 
 /**
