@@ -1,6 +1,6 @@
 {
   "name": "photomark",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
