@@ -94,7 +94,7 @@ paru -S photomark
 
 ![PhotoMark 架构](docs/assets/photomark-architecture.svg)
 
-架构图随深浅色主题自动适配。PhotoMark 有三个运行时：系统 WebView 前端（TypeScript）负责照片列表、相框配置与 Canvas 渲染；Rust 核心进程负责 EXIF/XMP 解析、缩略图磁盘缓存与导出写盘；实验性 CLI 在 Node 下无头批处理，复用同一 `src/renderer` 渲染模块（DOM shim + @napi-rs/canvas），EXIF 解析与 JPEG 元数据保留为 Rust 逻辑的 TS 移植。导出时 JPG/PNG/WebP 原片经 asset 协议直读（图中绿色快路径），TIFF、需旋转或加载失败时回退 `load_full_photo` IPC；写盘保留原片 EXIF/XMP/ICC 并将 Orientation 归一为 1。
+PhotoMark 桌面端由 WebView 前端与 Rust 核心协作：前者在系统 WebView 中管理照片与相框配置并完成 Canvas 渲染，后者承担 EXIF 解析、缩略图缓存和文件写入。实验性 CLI 在 Node 中复用同一套渲染模块，以无头方式批量出图，方便脚本与 Agent 集成。导出时桌面端优先经 asset 协议直读原片（图中绿色路径），TIFF 或读取失败时回退到 Rust 解码；JPEG 成品会保留原片的 EXIF/XMP/ICC 元数据，并将 Orientation 归一为 1。
 
 ## 开发
 
