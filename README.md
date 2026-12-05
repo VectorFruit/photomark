@@ -72,6 +72,13 @@ paru -S photomark
 - 文件名模板支持 `{filename}`、`{model}`、`{date}` 等变量
 - 导出过的照片再次导入时使用磁盘缩略图缓存，几乎不用等待
 
+### 实验性 CLI（批处理 / Agent）
+
+- 无界面命令行：`photomark render / info / templates / config`，复用桌面版同一套渲染引擎与 EXIF 语义
+- 支持目录批量、预设 JSON、`--set` 逐项覆盖、`--dry-run` 与 `--json` 机器可读输出
+- JPEG 导出同样保留原片 EXIF / XMP / ICC 元数据
+- 详见 [cli/README.md](./cli/README.md)；构建：`yarn build:cli`，运行：`yarn cli <args>`
+
 ## 效果预览
 
 ![横构图效果](docs/assets/DSC_0427_framed.jpg)

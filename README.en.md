@@ -72,6 +72,13 @@ paru -S photomark
 - Filename templates with variables such as `{filename}`, `{model}`, `{date}`
 - Previously imported photos use a disk thumbnail cache, so reopening is nearly instant
 
+### Experimental CLI (batch / agents)
+
+- Headless command line: `photomark render / info / templates / config`, reusing the desktop renderer and EXIF semantics
+- Directory batches, preset JSON files, per-field `--set` overrides, `--dry-run` and machine-readable `--json` output
+- JPEG exports preserve the source EXIF / XMP / ICC metadata, like the desktop path
+- See [cli/README.md](./cli/README.md); build with `yarn build:cli`, run with `yarn cli <args>`
+
 ## Showcase
 
 ![Landscape example](docs/assets/DSC_0427_framed.jpg)

@@ -4,6 +4,17 @@
 
 ---
 
+## 🧪 [Unreleased]
+
+### ✨ 新功能
+* **实验性 CLI（`cli/`）**：面向批处理与 Agent 的无界面命令行，复用桌面版 Canvas 渲染引擎（经 `@napi-rs/canvas` 原生 Skia 运行），12 款相框模板、内置字体与尼康机型字形与桌面版一致；
+  - `render` 支持文件 / 目录批量、预设 JSON（`--config`）、逐项覆盖（`--set`）、文件名模板、JPEG/PNG/WebP 输出与 `(1)` 重名后缀；
+  - `info` / `templates` / `config` 提供机器可读的 EXIF、模板与默认配置查询；`--dry-run`、`--json`、分级退出码便于脚本与 Agent 集成；
+  - EXIF 解析与 JPEG 元数据保留（EXIF/XMP/ICC/IPTC，Orientation 归一为 1）为 Rust 后端的逐条移植，并附 43 项单元 / 端到端测试；
+  - 暂未进入 AUR / AppImage / Windows 安装包，需从源码构建（`yarn build:cli`）。
+
+---
+
 ## 🚀 [v1.5.2] - 2026-12-05
 
 ### ✨ 新功能

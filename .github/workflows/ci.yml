@@ -56,6 +56,18 @@ jobs:
       - name: TypeCheck Frontend
         run: yarn build
 
+      - name: Install CLI dependencies
+        run: npm install --prefix cli --no-audit --no-fund
+
+      - name: TypeCheck CLI
+        run: npm --prefix cli run typecheck
+
+      - name: Build CLI
+        run: npm --prefix cli run build
+
+      - name: Test CLI
+        run: npm --prefix cli test
+
       - name: Cargo Check
         run: cargo check --manifest-path src-tauri/Cargo.toml
 

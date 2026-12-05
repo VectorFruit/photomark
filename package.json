@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:cli": "npm --prefix cli install && npm --prefix cli run build",
+    "cli": "node cli/dist/photomark.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
