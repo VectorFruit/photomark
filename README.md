@@ -90,6 +90,12 @@ paru -S photomark
 - 输入：JPG / JPEG / PNG / WebP / TIFF / TIF（桌面端支持 TIFF；浏览器预览模式仅支持 JPG / PNG / WebP）
 - 导出：JPEG（可选品质）、PNG、WebP
 
+## 架构
+
+![PhotoMark 架构](docs/assets/photomark-architecture.svg)
+
+架构图随深浅色主题自动适配。PhotoMark 有三个运行时：系统 WebView 前端（TypeScript）负责照片列表、相框配置与 Canvas 渲染；Rust 核心进程负责 EXIF/XMP 解析、缩略图磁盘缓存与导出写盘；实验性 CLI 在 Node 下无头批处理，复用同一 `src/renderer` 渲染模块（DOM shim + @napi-rs/canvas），EXIF 解析与 JPEG 元数据保留为 Rust 逻辑的 TS 移植。导出时 JPG/PNG/WebP 原片经 asset 协议直读（图中绿色快路径），TIFF、需旋转或加载失败时回退 `load_full_photo` IPC；写盘保留原片 EXIF/XMP/ICC 并将 Orientation 归一为 1。
+
 ## 开发
 
 ### 环境要求
