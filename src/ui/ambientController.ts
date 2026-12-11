@@ -1,9 +1,20 @@
 import { store, FxIntensity } from '../state/store';
 
+/**
+ * Stage backdrop: theme / palette / intensity tokens plus a photo-reactive
+ * glow. Nothing here animates on a loop — a blurred echo of the active photo
+ * is painted once per photo into a tiny canvas that CSS stretches and blurs,
+ * so an idle window costs no GPU time.
+ */
 export class AmbientController {
   private dominantColorCache: Map<string, [number, number, number]> = new Map();
+  private ambientCanvas: HTMLCanvasElement | null;
+  private ambientCtx: CanvasRenderingContext2D | null = null;
 
   constructor() {
+    this.ambientCanvas = document.getElementById('ambient-canvas') as HTMLCanvasElement | null;
+    this.ambientCtx = this.ambientCanvas ? this.ambientCanvas.getContext('2d') : null;
+
     this.applyTheme(store.currentTheme);
     this.applyPalette(store.currentPalette);
     this.applyFxIntensity(store.currentFx);
@@ -128,17 +139,19 @@ export class AmbientController {
   }
 
   public updatePhotoDominantColor(img: HTMLImageElement, key: string) {
-    if (this.dominantColorCache.has(key)) {
-      const [r, g, b] = this.dominantColorCache.get(key)!;
-      this.setAmbientPhotoColor(r, g, b);
-      return;
-    }
-
     // drawImage on a not-yet-decoded image is a silent no-op: the probe would
     // read all zeros and cache pure black forever, dimming the ambient glow
     // for every later event. Wait for the decode, then sample.
     if (!img.complete || img.naturalWidth === 0) {
       img.addEventListener('load', () => this.updatePhotoDominantColor(img, key), { once: true });
+      return;
+    }
+
+    this.paintAmbient(img);
+
+    const cached = this.dominantColorCache.get(key);
+    if (cached) {
+      this.setAmbientPhotoColor(cached[0], cached[1], cached[2]);
       return;
     }
 
@@ -167,8 +180,25 @@ export class AmbientController {
     }
   }
 
+  /**
+   * Cover-crop the photo into the tiny backdrop canvas; CSS stretches, blurs
+   * and tints it into the stage light field.
+   */
+  private paintAmbient(img: HTMLImageElement) {
+    const canvas = this.ambientCanvas;
+    const ctx = this.ambientCtx;
+    if (!canvas || !ctx) return;
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    if (!iw || !ih) return;
+    const scale = Math.max(canvas.width / iw, canvas.height / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+  }
+
   private setAmbientPhotoColor(r: number, g: number, b: number) {
-    const root = document.documentElement;
-    root.style.setProperty('--ambient-photo-color', `${r}, ${g}, ${b}`);
+    document.documentElement.style.setProperty('--ambient-photo', `${r} ${g} ${b}`);
   }
 }

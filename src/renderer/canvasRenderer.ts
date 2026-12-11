@@ -3,6 +3,7 @@ import {
   ExifData,
   FocalLengthMode,
   FrameConfig,
+  PhotoSource,
   ViewfinderFontStyle,
 } from '../types';
 import { detectBrandId, loadLogoImage } from './logoManager';
@@ -324,7 +325,7 @@ async function ensureFontsLoaded(config: FrameConfig): Promise<void> {
 }
 
 export async function renderPhotoFrame(
-  image: HTMLImageElement,
+  image: PhotoSource,
   exif: ExifData,
   config: FrameConfig,
   targetCanvas?: HTMLCanvasElement
@@ -337,8 +338,9 @@ export async function renderPhotoFrame(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not get canvas 2D context');
 
-  const imgW = image.naturalWidth || image.width;
-  const imgH = image.naturalHeight || image.height;
+  // A canvas source (downscaled preview) reports its size on width/height.
+  const imgW = 'naturalWidth' in image ? image.naturalWidth : image.width;
+  const imgH = 'naturalHeight' in image ? image.naturalHeight : image.height;
 
   // Determine theme and colors: the frosted blur bakes a dark tint over the
   // blurred photo, so it takes the dark chrome (light text, light logos).
@@ -644,7 +646,7 @@ export async function renderPhotoFrame(
 function renderBottomBar(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -835,7 +837,7 @@ function renderBottomBar(
 function renderBorderFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -976,7 +978,7 @@ function renderBorderFrame(
 function renderPolaroid(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -1143,7 +1145,7 @@ function renderPolaroid(
 function renderMinimalBadge(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -1360,12 +1362,12 @@ const SHADOW_BAKE_MAX_EDGE = 1024;
 // Per-photo probes (corner luminance for the glass badge, 16x16 palette for
 // street_split, opacity for the photo shadow). Keyed by image identity so a
 // slider drag reuses them instead of forcing a GPU readback every frame.
-const badgeLuminanceCache = new WeakMap<HTMLImageElement, number>();
-const paletteCache = new WeakMap<HTMLImageElement, string[]>();
-const opaqueImageCache = new WeakMap<HTMLImageElement, boolean>();
+const badgeLuminanceCache = new WeakMap<PhotoSource, number>();
+const paletteCache = new WeakMap<PhotoSource, string[]>();
+const opaqueImageCache = new WeakMap<PhotoSource, boolean>();
 
 /** True when every sampled pixel is fully opaque (a JPEG, or a flattened PNG). */
-function isOpaqueImage(img: HTMLImageElement): boolean {
+function isOpaqueImage(img: PhotoSource): boolean {
   const cached = opaqueImageCache.get(img);
   if (cached !== undefined) return cached;
 
@@ -1394,7 +1396,7 @@ function isOpaqueImage(img: HTMLImageElement): boolean {
 }
 
 function getBakedPhotoShadow(
-  img: HTMLImageElement,
+  img: PhotoSource,
   w: number,
   h: number,
   radius: number,
@@ -1446,7 +1448,7 @@ function getBakedPhotoShadow(
 
 function drawPhotoWithOptionalShadow(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   x: number,
   y: number,
   w: number,
@@ -1520,7 +1522,7 @@ function roundRect(
 function renderCenterBrandFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -1809,7 +1811,7 @@ function getGrainTile(): HTMLCanvasElement | null {
 function renderCinematicFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -2124,7 +2126,7 @@ function filmBaseFor(filmSimulation: string, make: string): { base: string; ink:
 function renderFilmRollFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -2406,7 +2408,7 @@ function renderFilmRollFrame(
 function renderMediumFormatFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -2640,7 +2642,7 @@ function renderMediumFormatFrame(
 function renderMuseumMatteFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -2786,7 +2788,7 @@ function renderMuseumMatteFrame(
   }
 }
 
-function extractPhotoPalette(img: HTMLImageElement): string[] {
+function extractPhotoPalette(img: PhotoSource): string[] {
   const cached = paletteCache.get(img);
   if (cached) return cached;
   const fallback = ['#1e293b', '#e11d48', '#3b82f6', '#f8fafc'];
@@ -2839,7 +2841,7 @@ function extractPhotoPalette(img: HTMLImageElement): string[] {
 function renderStreetSplitFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -3034,7 +3036,7 @@ function renderStreetSplitFrame(
 function renderSlideMountFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,
@@ -3235,7 +3237,7 @@ const VIEWFINDER_LCD_PALETTES: Record<
 function renderViewfinderFrame(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   imgW: number,
   imgH: number,
   config: FrameConfig,

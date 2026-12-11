@@ -7,6 +7,8 @@ import { AmbientController } from './ui/ambientController';
 import { ShortcutsController } from './ui/shortcuts';
 import { ImportManager } from './ui/importManager';
 import { ExportManager } from './export/exportManager';
+import { LayoutController } from './ui/layoutController';
+import { ExifHud } from './ui/exifHud';
 import { hydrateIcons } from './ui/icons';
 
 // Toast Notification
@@ -67,51 +69,6 @@ export function closeConfirm() {
   confirmAction = null;
 }
 
-// Sidebar Collapse
-function bindSidebarCollapse(viewportCtrl: ViewportController) {
-  const ws = document.querySelector('.workspace') as HTMLElement | null;
-  let leftCollapsed = false;
-  let rightCollapsed = false;
-
-  // Re-fit the canvas once the grid column transition has settled; fitting on
-  // a timer either raced the animation or snapped it early.
-  if (ws) {
-    ws.addEventListener('transitionend', (e) => {
-      if (e.target === ws && e.propertyName === 'grid-template-columns') {
-        viewportCtrl.applyPreviewFit();
-      }
-    });
-  }
-
-  const update = () => {
-    if (!ws) return;
-    ws.classList.toggle('collapse-left', leftCollapsed);
-    ws.classList.toggle('collapse-right', rightCollapsed);
-    const btnRestoreLeft = document.getElementById('btn-restore-left');
-    const btnRestoreRight = document.getElementById('btn-restore-right');
-    if (btnRestoreLeft) btnRestoreLeft.hidden = !leftCollapsed;
-    if (btnRestoreRight) btnRestoreRight.hidden = !rightCollapsed;
-    viewportCtrl.applyPreviewFit();
-  };
-
-  document.getElementById('btn-collapse-left')?.addEventListener('click', () => {
-    leftCollapsed = true;
-    update();
-  });
-  document.getElementById('btn-restore-left')?.addEventListener('click', () => {
-    leftCollapsed = false;
-    update();
-  });
-  document.getElementById('btn-collapse-right')?.addEventListener('click', () => {
-    rightCollapsed = true;
-    update();
-  });
-  document.getElementById('btn-restore-right')?.addEventListener('click', () => {
-    rightCollapsed = false;
-    update();
-  });
-}
-
 // Clear All Photos Button
 function bindClearAll() {
   document.getElementById('btn-clear-all')?.addEventListener('click', () => {
@@ -136,16 +93,18 @@ function bindClearAll() {
 }
 
 // Language Switch
-function bindLanguage() {
+function bindLanguage(refreshTranslated: () => void) {
   const selectLanguageEl = document.getElementById('select-language') as HTMLSelectElement | null;
   if (selectLanguageEl) {
     selectLanguageEl.value = getStoredLang();
     selectLanguageEl.addEventListener('change', () => {
       setStoredLang(selectLanguageEl.value as any);
       applyLanguage();
+      refreshTranslated();
     });
   }
   applyLanguage();
+  refreshTranslated();
 }
 
 // Decoded thumbnails reused for ambient-light sampling: decoding the same data
@@ -168,7 +127,6 @@ function getCachedThumbImage(path: string, dataUrl: string): HTMLImageElement {
 // Application Startup
 function init() {
   hydrateIcons();
-  bindLanguage();
   bindClearAll();
 
   // Storage failures (quota exceeded) must be visible, not silent.
@@ -177,11 +135,16 @@ function init() {
   const ambientCtrl = new AmbientController();
   const viewportCtrl = new ViewportController((msg) => showToast(msg, 'error'));
   const photoListCtrl = new PhotoListController();
+  const hud = new ExifHud();
+  const layout = new LayoutController();
   new SettingsController(showToast);
   const exportManager = new ExportManager(showToast);
   new ImportManager(showToast);
 
-  bindSidebarCollapse(viewportCtrl);
+  bindLanguage(() => {
+    hud.update();
+    layout.refresh();
+  });
 
   new ShortcutsController({
     onExport: () => exportManager.exportCurrent(),

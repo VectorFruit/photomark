@@ -4,6 +4,10 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { t } from '../i18n';
 import { iconSvg } from './icons';
 
+/**
+ * Filmstrip along the bottom of the stage. Each photo is one frame on a
+ * strip of film: drag to reorder, click to select, hover to remove.
+ */
 export class PhotoListController {
   private photoListEl: HTMLDivElement;
   private photoCountEl: HTMLSpanElement;
@@ -17,15 +21,15 @@ export class PhotoListController {
 
     this.bindEvents();
     store.subscribe((e) => {
-      // Structural changes rebuild the list; a selection change only moves the
-      // active highlight so hover/focus state and scroll position survive.
+      // Structural changes rebuild the strip; a selection change only moves the
+      // active highlight so hover state and scroll position survive.
       if (e.type === 'photos_changed') {
         this.render();
       } else if (e.type === 'active_index_changed') {
         this.updateActiveHighlight();
       }
     });
-    // Initial pass: with no store event pending, the empty-queue hint and the
+    // Initial pass: with no store event pending, the empty-state hero and the
     // hidden nav arrows must still be synchronised once at startup.
     this.render();
   }
@@ -48,9 +52,13 @@ export class PhotoListController {
 
   public updateActiveHighlight() {
     const activeIndex = store.activeIndex;
-    this.photoListEl.querySelectorAll<HTMLElement>('.photo-card').forEach((card) => {
-      card.classList.toggle('active', Number(card.dataset.index) === activeIndex);
+    this.photoListEl.querySelectorAll<HTMLElement>('.frame').forEach((card) => {
+      const isActive = Number(card.dataset.index) === activeIndex;
+      card.classList.toggle('active', isActive);
     });
+    // Keep the selected frame on screen when stepping with ←/→ or the arrows.
+    const activeCard = this.photoListEl.querySelector<HTMLElement>('.frame.active');
+    activeCard?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
   }
 
   public render() {
@@ -59,6 +67,9 @@ export class PhotoListController {
 
     this.photoCountEl.textContent = String(photos.length);
     this.emptyQueueEl.hidden = photos.length !== 0;
+    // The stage layout keys off this: with no photos the filmstrip slides away
+    // and the hero drop target owns the whole stage.
+    document.body.classList.toggle('has-photos', photos.length > 0);
 
     const navPrev = document.getElementById('btn-prev-photo');
     const navNext = document.getElementById('btn-next-photo');
@@ -70,36 +81,31 @@ export class PhotoListController {
 
     photos.forEach((photo, idx) => {
       const card = document.createElement('div');
-      card.className = 'photo-card ' + (idx === activeIndex ? 'active' : '');
+      card.className =
+        'frame' + (idx === activeIndex ? ' active' : '') + (photo.configOverride ? ' has-override' : '');
       card.draggable = true;
       card.dataset.index = String(idx);
 
       const thumb = document.createElement('img');
-      thumb.className = 'photo-thumb';
+      thumb.className = 'frame-thumb';
       thumb.src = thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined);
       thumb.alt = photo.filename;
+      thumb.draggable = false;
 
-      const meta = document.createElement('div');
-      meta.className = 'photo-meta';
+      const no = document.createElement('span');
+      no.className = 'frame-no';
+      no.textContent = String(idx + 1).padStart(2, '0');
 
-      const name = document.createElement('div');
-      name.className = 'photo-name';
-      name.textContent = photo.filename;
-
-      const badge = document.createElement('div');
-      badge.className = 'photo-exif-badge';
       const camera = photo.exif.model || photo.exif.make || t('无 EXIF');
-      const lens = photo.exif.lens_model ? ' | ' + photo.exif.lens_model : '';
-      const dims = photo.exif.width && photo.exif.height ? ' | ' + photo.exif.width + '×' + photo.exif.height : '';
+      const lens = photo.exif.lens_model ? ' · ' + photo.exif.lens_model : '';
+      const dims =
+        photo.exif.width && photo.exif.height ? ' · ' + photo.exif.width + '×' + photo.exif.height : '';
       const overrideTag = photo.configOverride ? t(' [独立配置]') : '';
-      badge.textContent = camera + lens + dims + overrideTag;
-
-      meta.appendChild(name);
-      meta.appendChild(badge);
+      card.title = photo.filename + '\n' + camera + lens + dims + overrideTag;
 
       const delBtn = document.createElement('button');
-      delBtn.className = 'photo-remove';
-      delBtn.innerHTML = iconSvg('x', 13);
+      delBtn.className = 'frame-remove';
+      delBtn.innerHTML = iconSvg('x', 11);
       delBtn.title = t('从列表移除当前照片');
       delBtn.setAttribute('aria-label', t('从列表移除当前照片'));
       delBtn.onclick = (e) => {
@@ -108,7 +114,7 @@ export class PhotoListController {
       };
 
       card.appendChild(thumb);
-      card.appendChild(meta);
+      card.appendChild(no);
       card.appendChild(delBtn);
 
       card.addEventListener('dragstart', () => {
@@ -132,7 +138,7 @@ export class PhotoListController {
         const from = this.dragFromIndex;
         this.dragFromIndex = -1;
         // Reorder through the store so photos_changed fires (session
-        // persistence + list re-render) and the active photo stays selected.
+        // persistence + strip re-render) and the active photo stays selected.
         store.reorderPhotos(from, idx);
       });
 
@@ -142,5 +148,10 @@ export class PhotoListController {
 
       this.photoListEl.appendChild(card);
     });
+
+    if (activeIndex >= 0) {
+      const activeCard = this.photoListEl.querySelector<HTMLElement>('.frame.active');
+      activeCard?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 }

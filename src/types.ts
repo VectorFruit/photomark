@@ -182,3 +182,11 @@ export interface ParseProgressEvent {
   filename: string;
   percent: number;
 }
+
+/**
+ * Decoded pixels a frame is rendered from. The frame is drawn at the
+ * source's own resolution, so a preview can pass a downscaled canvas of the
+ * original instead of the (much smaller) thumbnail to stay sharp on a large
+ * stage; exports pass the full-resolution image.
+ */
+export type PhotoSource = HTMLImageElement | HTMLCanvasElement;

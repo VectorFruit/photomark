@@ -1,13 +1,23 @@
 import { store } from '../state/store';
 import { renderPhotoFrame } from '../renderer/canvasRenderer';
-import { thumbnailSrc, isTauri, type PhotoItem } from '../types';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { thumbnailSrc, isTauri, type PhotoItem, type PhotoSource } from '../types';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { t } from '../i18n';
+
+/** Longest edge (px) a sharp preview source is ever scaled to. */
+const MAX_SHARP_EDGE = 1600;
+/** Sharp sources kept in memory (each is at most ~1600×1067×4 bytes). */
+const SHARP_CACHE_LIMIT = 6;
+/** Formats the webview can decode straight from disk through the asset protocol. */
+const WEBVIEW_DECODABLE = ['jpg', 'jpeg', 'png', 'webp'];
+/** Largest file the Rust decode fallback is asked to read for a preview. */
+const RUST_FALLBACK_MAX_BYTES = 64 * 1024 * 1024;
 
 export class ViewportController {
   private previewCanvas: HTMLCanvasElement;
   private canvasContainer: HTMLDivElement;
   private viewportEl: HTMLDivElement | null;
+  private fitEl: HTMLElement | null;
   private zoomLevelEl: HTMLSpanElement | null;
   private compareBtn: HTMLButtonElement | null;
   private onError: (msg: string) => void;
@@ -27,6 +37,17 @@ export class ViewportController {
   private compareSeq = 0;
 
   private previewImageCache: Map<string, HTMLImageElement> = new Map();
+  /**
+   * Downscaled originals. The stage is far larger than the 512px thumbnail,
+   * so the preview is painted from the thumbnail first (instant) and
+   * repainted from a source matched to the stage as soon as it is decoded.
+   */
+  private sharpCache: Map<string, { canvas: HTMLCanvasElement; longEdge: number }> = new Map();
+  private sharpPending: Map<string, Promise<void>> = new Map();
+  private sharpFailed: Set<string> = new Set();
+  private sharpDisabled = false;
+  private slowSharpRenders = 0;
+
   private renderTimer: any = null;
   /**
    * Monotonic render generation. Every render pass captures the current token
@@ -36,9 +57,10 @@ export class ViewportController {
   private renderToken = 0;
   /**
    * Composited-frame cache: the last rendered offscreen frame keyed by
-   * photo + full config. Store actions emit render_needed even when nothing
-   * visible changed (photos_changed + render_needed back-to-back, override
-   * toggles, ...), and a cache hit skips the whole renderPhotoFrame pipeline.
+   * photo + full config + source. Store actions emit render_needed even when
+   * nothing visible changed (photos_changed + render_needed back-to-back,
+   * override toggles, ...), and a cache hit skips the whole renderPhotoFrame
+   * pipeline.
    */
   private lastFrameKey = '';
   private lastFrameCanvas: HTMLCanvasElement | null = null;
@@ -56,12 +78,22 @@ export class ViewportController {
     this.previewCanvas = document.getElementById('preview-canvas') as HTMLCanvasElement;
     this.canvasContainer = document.getElementById('canvas-container') as HTMLDivElement;
     this.viewportEl = document.getElementById('viewport-area') as HTMLDivElement | null;
+    this.fitEl = document.getElementById('stage-fit');
     this.zoomLevelEl = document.getElementById('zoom-level') as HTMLSpanElement | null;
     this.compareBtn = document.getElementById('btn-compare-original') as HTMLButtonElement | null;
     this.onError = onError ?? (() => {});
 
     this.bindEvents();
     window.addEventListener('resize', () => this.applyPreviewFit());
+    // The fit box resizes whenever a panel slides in or out (inspector, focus
+    // mode); observing it keeps the preview fitted through those transitions,
+    // and a larger stage may call for a sharper source than the cached one.
+    if (this.fitEl && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        this.applyPreviewFit();
+        this.triggerRender();
+      }).observe(this.fitEl);
+    }
   }
 
   private bindEvents() {
@@ -88,7 +120,7 @@ export class ViewportController {
       this.isPanning = true;
       this.panStartX = e.clientX - this.panX;
       this.panStartY = e.clientY - this.panY;
-      if (this.viewportEl) this.viewportEl.style.cursor = 'grabbing';
+      this.viewportEl?.classList.add('is-panning');
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -101,7 +133,7 @@ export class ViewportController {
     window.addEventListener('mouseup', () => {
       if (!this.isPanning) return;
       this.isPanning = false;
-      if (this.viewportEl) this.viewportEl.style.cursor = 'default';
+      this.viewportEl?.classList.remove('is-panning');
     });
 
     // Compare button
@@ -142,12 +174,21 @@ export class ViewportController {
   }
 
   public applyPreviewFit() {
-    if (!this.viewportEl || !this.previewCanvas) return;
-    const cs = getComputedStyle(this.viewportEl);
-    const availH = this.viewportEl.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-    const availW = this.viewportEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    this.previewCanvas.style.maxHeight = `${Math.max(120, Math.floor(availH))}px`;
-    this.previewCanvas.style.maxWidth = `${Math.max(120, Math.floor(availW))}px`;
+    // #stage-fit fills the viewport's content box — the area the floating
+    // panels leave free — so its size is the space the photo may occupy.
+    const box = this.fitEl ?? this.viewportEl;
+    const canvas = this.previewCanvas;
+    if (!box || !canvas || !canvas.width || !canvas.height) return;
+    const cs = getComputedStyle(box);
+    const availW = Math.max(120, box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+    const availH = Math.max(120, box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom));
+    // Fill the free area in both directions. A frame still at thumbnail
+    // resolution is scaled up (soft) until its sharp source lands.
+    const scale = Math.min(availW / canvas.width, availH / canvas.height);
+    canvas.style.maxWidth = '';
+    canvas.style.maxHeight = '';
+    canvas.style.width = `${Math.max(1, Math.floor(canvas.width * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.floor(canvas.height * scale))}px`;
   }
 
   public triggerRender() {
@@ -173,6 +214,10 @@ export class ViewportController {
    * image cannot be decoded within the timeout.
    */
   private loadPreviewImage(photo: PhotoItem): Promise<HTMLImageElement | null> {
+    return this.decodeImage(thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined), 10000);
+  }
+
+  private decodeImage(src: string, timeoutMs: number, crossOrigin = false): Promise<HTMLImageElement | null> {
     return new Promise((res) => {
       const img = new Image();
       let settled = false;
@@ -182,9 +227,25 @@ export class ViewportController {
         res(ok ? img : null);
       };
       img.onload = () => finish(true);
+      img.onload = () => {
+        // Decode off the main thread where the engine supports it: a 50 MP
+        // original otherwise blocks the first drawImage for hundreds of ms.
+        // A failed decode is not a failed load — the draw just decodes inline.
+        if (typeof img.decode === 'function') {
+          img.decode().then(
+            () => finish(true),
+            () => finish(true)
+          );
+        } else {
+          finish(true);
+        }
+      };
       img.onerror = () => finish(false);
-      setTimeout(() => finish(false), 10000);
-      img.src = thumbnailSrc(photo, isTauri() ? convertFileSrc : undefined);
+      setTimeout(() => finish(false), timeoutMs);
+      // Asset-protocol files are cross-origin: without CORS the canvas they are
+      // drawn into is tainted and the renderer's pixel probes throw.
+      if (crossOrigin) img.crossOrigin = 'anonymous';
+      img.src = src;
     });
   }
 
@@ -196,6 +257,143 @@ export class ViewportController {
         this.previewImageCache.delete(oldest);
       }
     }
+  }
+
+  /**
+   * Photo edge (px) a source needs to stay sharp at the current stage size.
+   * The frame adds margins and bars around the photo, so the photo itself
+   * needs a little less than the stage; 0.9 covers the tallest presets.
+   */
+  private neededSharpEdge(): number {
+    const box = this.fitEl ?? this.viewportEl;
+    if (!box) return 0;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    return Math.min(MAX_SHARP_EDGE, Math.ceil(Math.max(box.clientWidth, box.clientHeight) * dpr * 0.9));
+  }
+
+  /**
+   * Sharp source for the current stage, or null while the thumbnail is good
+   * enough (or while a sharper one is still being decoded).
+   */
+  private pickSharpSource(photo: PhotoItem, thumb: HTMLImageElement): HTMLCanvasElement | null {
+    if (this.sharpDisabled || this.sharpFailed.has(photo.path)) return null;
+    const need = this.neededSharpEdge();
+    if (need <= Math.max(thumb.naturalWidth, thumb.naturalHeight) * 1.1) return null;
+    const cached = this.sharpCache.get(photo.path);
+    if (cached && cached.longEdge >= need * 0.85) return cached.canvas;
+    this.requestSharpSource(photo, need);
+    // Until the sharper source lands, keep painting with whatever is cached.
+    return cached?.canvas ?? null;
+  }
+
+  private requestSharpSource(photo: PhotoItem, need: number) {
+    if (this.sharpPending.has(photo.path)) return;
+    const job = this.loadSharpSource(photo, need)
+      .then((canvas) => {
+        this.sharpPending.delete(photo.path);
+        if (!canvas) {
+          this.sharpFailed.add(photo.path);
+          return;
+        }
+        this.storeSharpSource(photo.path, canvas);
+        // Repaint only if this photo is still the one on screen.
+        if (store.getActivePhoto()?.path === photo.path) this.triggerRender();
+      })
+      .catch(() => {
+        this.sharpPending.delete(photo.path);
+        this.sharpFailed.add(photo.path);
+      });
+    this.sharpPending.set(photo.path, job);
+  }
+
+  private storeSharpSource(path: string, canvas: HTMLCanvasElement) {
+    this.sharpCache.set(path, { canvas, longEdge: Math.max(canvas.width, canvas.height) });
+    while (this.sharpCache.size > SHARP_CACHE_LIMIT) {
+      const oldest = this.sharpCache.keys().next().value;
+      if (oldest === undefined || oldest === path) break;
+      this.sharpCache.delete(oldest);
+    }
+  }
+
+  /**
+   * Decode the original and scale it to the size the stage needs. The full
+   * decode is transient: only the downscaled canvas is kept.
+   */
+  private async loadSharpSource(photo: PhotoItem, need: number): Promise<HTMLCanvasElement | null> {
+    const img = await this.loadOriginalImage(photo);
+    if (!img) return null;
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    const longEdge = Math.max(iw, ih);
+    if (!longEdge) return null;
+    const scale = Math.min(1, need / longEdge);
+    const w = Math.max(1, Math.round(iw * scale));
+    const h = Math.max(1, Math.round(ih * scale));
+
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    // Halve stepwise: one large reduction aliases badly on some engines.
+    let cur: PhotoSource = img;
+    let cw = iw;
+    let ch = ih;
+    while (cw * 0.5 >= w && ch * 0.5 >= h && cw > 64 && ch > 64) {
+      const half = document.createElement('canvas');
+      half.width = Math.max(1, Math.round(cw / 2));
+      half.height = Math.max(1, Math.round(ch / 2));
+      const hctx = half.getContext('2d');
+      if (!hctx) break;
+      hctx.imageSmoothingEnabled = true;
+      hctx.imageSmoothingQuality = 'high';
+      hctx.drawImage(cur, 0, 0, half.width, half.height);
+      cur = half;
+      cw = half.width;
+      ch = half.height;
+    }
+    ctx.drawImage(cur, 0, 0, cw, ch, 0, 0, w, h);
+    return out;
+  }
+
+  private async loadOriginalImage(photo: PhotoItem): Promise<HTMLImageElement | null> {
+    if (isTauri()) {
+      const ext = (photo.filename.split('.').pop() || '').toLowerCase();
+      if (WEBVIEW_DECODABLE.includes(ext)) {
+        const img = await this.decodeImage(convertFileSrc(photo.path), 20000, true);
+        if (img) return img;
+      }
+      // TIFF, or a file the webview cannot decode: let Rust decode it, but
+      // only when the file is small enough to survive the base64 round-trip.
+      if (photo.size_bytes > RUST_FALLBACK_MAX_BYTES) return null;
+      try {
+        const dataUrl = await invoke<string>('load_full_photo', {
+          path: photo.path,
+          orientation: photo.exif.orientation,
+        });
+        return await this.decodeImage(dataUrl, 30000);
+      } catch {
+        return null;
+      }
+    }
+
+    if (!photo.sourceFile) return null;
+    const url = URL.createObjectURL(photo.sourceFile);
+    const img = await this.decodeImage(url, 20000);
+    URL.revokeObjectURL(url);
+    return img;
+  }
+
+  /**
+   * Safety valve: if sharp frames are consistently slow on this machine, stop
+   * asking for them and stay on the thumbnail.
+   */
+  private noteSharpRenderCost(ms: number) {
+    this.slowSharpRenders = ms > 250 ? this.slowSharpRenders + 1 : 0;
+    if (this.slowSharpRenders >= 3) this.sharpDisabled = true;
   }
 
   public async doRender() {
@@ -222,7 +420,8 @@ export class ViewportController {
     }
 
     const config = store.getActiveConfig();
-    const frameKey = `${photo.path}|${store.configRevision}`;
+    const sharp = this.pickSharpSource(photo, img);
+    const frameKey = `${photo.path}|${store.configRevision}|${sharp ? `${sharp.width}x${sharp.height}` : 'thumb'}`;
     if (frameKey === this.lastFrameKey && this.lastFrameCanvas) {
       // Hold-to-compare owns the canvas while it is down; don't paint over it.
       if (!this.isComparing) this.blitFrame(this.lastFrameCanvas);
@@ -233,11 +432,13 @@ export class ViewportController {
     // returns cannot undo a draw that a newer pass already superseded.
     const offscreen =
       this.lastFrameCanvas === this.frameBuffers[0] ? this.frameBuffers[1] : this.frameBuffers[0];
-    await renderPhotoFrame(img, photo.exif, config, offscreen);
+    const started = performance.now();
+    await renderPhotoFrame(sharp ?? img, photo.exif, config, offscreen);
     if (token !== this.renderToken || this.isComparing) return;
     this.lastFrameKey = frameKey;
     this.lastFrameCanvas = offscreen;
     this.blitFrame(offscreen);
+    if (sharp) this.noteSharpRenderCost(performance.now() - started);
   }
 
   private blitFrame(frame: HTMLCanvasElement) {
@@ -268,9 +469,10 @@ export class ViewportController {
   }
 
   /**
-   * Hold-to-compare: draw the original preview image onto the canvas. If the
-   * image is not cached yet (right after a session restore, or after cache
-   * eviction) it is loaded on demand instead of silently doing nothing.
+   * Hold-to-compare: draw the original photo onto the canvas, as sharp as the
+   * framed preview it is compared with. If neither the sharp source nor the
+   * thumbnail is cached yet (right after a session restore, or after cache
+   * eviction) they are loaded on demand instead of silently doing nothing.
    */
   public async startComparing() {
     const photo = store.getActivePhoto();
@@ -279,24 +481,37 @@ export class ViewportController {
     if (!ctx) return;
 
     const seq = ++this.compareSeq;
-    let img = this.previewImageCache.get(photo.path);
-    if (!img) {
-      const loaded = await this.loadPreviewImage(photo);
-      if (seq !== this.compareSeq) return; // released or re-pressed while loading
-      if (!loaded) {
-        this.onError(t('无法解码图片'));
-        return;
-      }
-      img = loaded;
-      this.cachePreviewImage(photo.path, img);
+    const source = await this.loadCompareSource(photo);
+    if (seq !== this.compareSeq) return; // released or re-pressed while loading
+    if (!source) {
+      this.onError(t('无法解码图片'));
+      return;
     }
-    if (seq !== this.compareSeq) return;
     if (store.getActivePhoto()?.path !== photo.path) return;
 
     this.isComparing = true;
-    this.previewCanvas.width = img.naturalWidth || img.width;
-    this.previewCanvas.height = img.naturalHeight || img.height;
-    ctx.drawImage(img, 0, 0, this.previewCanvas.width, this.previewCanvas.height);
+    this.compareBtn?.classList.add('is-comparing');
+    const w = source instanceof HTMLCanvasElement ? source.width : source.naturalWidth || source.width;
+    const h = source instanceof HTMLCanvasElement ? source.height : source.naturalHeight || source.height;
+    this.previewCanvas.width = w;
+    this.previewCanvas.height = h;
+    ctx.drawImage(source, 0, 0, w, h);
+    this.applyPreviewFit();
+  }
+
+  private async loadCompareSource(photo: PhotoItem): Promise<PhotoSource | null> {
+    const cached = this.sharpCache.get(photo.path);
+    if (cached) return cached.canvas;
+
+    const thumb = this.previewImageCache.get(photo.path) ?? (await this.loadPreviewImage(photo));
+    if (!thumb) return null;
+    this.cachePreviewImage(photo.path, thumb);
+
+    const need = this.neededSharpEdge();
+    if (this.sharpDisabled || need <= Math.max(thumb.naturalWidth, thumb.naturalHeight) * 1.1) return thumb;
+    const sharp = await this.loadSharpSource(photo, need);
+    if (sharp) this.storeSharpSource(photo.path, sharp);
+    return sharp ?? thumb;
   }
 
   public stopComparing() {
@@ -306,6 +521,7 @@ export class ViewportController {
     this.compareSeq++;
     if (!this.isComparing) return;
     this.isComparing = false;
+    this.compareBtn?.classList.remove('is-comparing');
     this.renderNow();
   }
 }

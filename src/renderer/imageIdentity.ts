@@ -6,10 +6,12 @@
  * and pins the whole string for as long as the cache entry lives. Element
  * identity is enough — the viewport caches one <img> per photo path.
  */
-const ids = new WeakMap<HTMLImageElement, number>();
+import type { PhotoSource } from '../types';
+
+const ids = new WeakMap<PhotoSource, number>();
 let nextId = 0;
 
-export function imageIdentity(img: HTMLImageElement): number {
+export function imageIdentity(img: PhotoSource): number {
   let id = ids.get(img);
   if (id === undefined) {
     id = ++nextId;

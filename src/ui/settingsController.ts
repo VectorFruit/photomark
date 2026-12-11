@@ -162,6 +162,7 @@ export class SettingsController {
     }
 
     this.updateValueBadges();
+    this.refreshRangeFills();
   }
 
   /**
@@ -180,6 +181,7 @@ export class SettingsController {
     if (expQualityNum) expQualityNum.value = String(exp.quality);
     if (expFormatSelect) expFormatSelect.value = exp.format;
     if (expNameInput) expNameInput.value = exp.filenameTemplate;
+    this.refreshRangeFills();
   }
 
   private updateTemplateSpecificVisibility(template: FrameTemplateId) {
@@ -480,7 +482,24 @@ export class SettingsController {
 
   private bindRange(id: string, onChange: (val: number) => void) {
     const el = document.getElementById(id) as HTMLInputElement | null;
-    el?.addEventListener('input', () => onChange(Number(el.value)));
+    el?.addEventListener('input', () => {
+      this.updateRangeFill(el);
+      onChange(Number(el.value));
+    });
+  }
+
+  /** Paint the filled part of a slider track (the track gradient reads --fill). */
+  private updateRangeFill(el: HTMLInputElement) {
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const pct = max > min ? ((Number(el.value) - min) / (max - min)) * 100 : 0;
+    el.style.setProperty('--fill', `${pct}%`);
+  }
+
+  private refreshRangeFills() {
+    document
+      .querySelectorAll<HTMLInputElement>('input[type="range"]')
+      .forEach((el) => this.updateRangeFill(el));
   }
 
   private bindCheckbox(id: string, onChange: (val: boolean) => void) {

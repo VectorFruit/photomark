@@ -225,6 +225,31 @@ const zhToEn: Record<string, string> = {
   '部分文件解析失败': 'Some files failed to parse',
   '导入失败: ': 'Import failed: ',
   ' 张照片无法解析': ' photo(s) could not be parsed',
+  // Darkroom UI: inspector pages, focus mode, empty state
+  '相框': 'Frame',
+  '内容': 'Content',
+  '光感': 'Light',
+  '导出': 'Export',
+  '主题模式': 'Theme',
+  '沉浸模式': 'Focus mode',
+  '退出沉浸模式': 'Exit focus mode',
+  '退出沉浸': 'Exit focus',
+  '上一张 (←)': 'Previous (←)',
+  '下一张 (→)': 'Next (→)',
+  '把照片拖进来，开始装裱': 'Drop photos here to start framing',
+  '选择照片': 'Choose photos',
+  '12 种相框模板': '12 frame templates',
+  'EXIF 自动识别': 'Automatic EXIF detection',
+  '原分辨率导出': 'Full-resolution export',
+  '进入 / 退出沉浸模式': 'Enter / exit focus mode',
+  '暗房红': 'Safelight red',
+  '预览工具': 'Preview tools',
+  '上一张': 'Previous',
+  '下一张': 'Next',
+  // Whole-sentence keys: without them the short entries ('画质', '张',
+  // '自定义印章 / Logo') substring-replace inside these sentences.
+  '可拖动滑杆或直接输入数值，100% 为最高画质。': 'Drag the slider or type a value; 100% is the best quality.',
+  '自定义印章 / Logo 已加载': 'Custom logo / stamp loaded',
 };
 
 export function t(key: string, params?: Record<string, any>): string {

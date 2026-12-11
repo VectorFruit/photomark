@@ -9,6 +9,7 @@
  */
 
 import { imageIdentity } from './imageIdentity';
+import type { PhotoSource } from '../types';
 
 const backgroundCache = new Map<string, HTMLCanvasElement>();
 let scratchCanvas: HTMLCanvasElement | null = null;
@@ -26,7 +27,7 @@ function getScratch(w: number, h: number): HTMLCanvasElement {
 
 export function drawDeepFrostedBackground(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: PhotoSource,
   canvasW: number,
   canvasH: number,
   blurIntensity: number = 50

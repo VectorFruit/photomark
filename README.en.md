@@ -59,10 +59,14 @@ paru -S photomark
 
 ### Interface
 
+- Darkroom-style full-bleed stage: the photo fills the free area over an ambient glow driven by its dominant color, and every panel floats above it as frosted glass
+- Filmstrip along the bottom: perforated frames with edge numbers, drag to reorder, hover to remove; a viewfinder-style read-out above it shows file name, camera, lens and exposure
+- The inspector on the right is split into Frame / Content / Light / Export pages and can be collapsed (state is remembered); Ctrl+wheel zooms the preview (plain wheel pans)
+- Focus mode (Z or the toolbar button, Esc to leave) hides every panel and leaves only the photo
+- The preview paints instantly from the thumbnail, then repaints from a sharp copy of the original sized to the stage
 - Ambient light color follows the photo, three intensity levels, can be turned off
-- 5 accent palettes; light / dark themes with follow-system mode; Chinese / English
-- Collapsible photo list and settings panels; Ctrl+wheel zooms the preview (plain wheel pans)
-- Keyboard shortcuts: ←/→ navigate, Space original, F fit, +/− zoom, E export, Delete remove, ? help
+- 6 accent palettes; light / dark themes with follow-system mode; Chinese / English
+- Keyboard shortcuts: ←/→ navigate, Space original, F fit, +/− zoom, E export, Delete remove, Z focus mode, ? help
 - Restores the last photo list on launch
 
 ### Export
