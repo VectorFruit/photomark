@@ -1,34 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
+    <!-- tile: graphite, lit from the top -->
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1d1d25"/>
-      <stop offset="1" stop-color="#111116"/>
+      <stop offset="0" stop-color="#2a2a33"/>
+      <stop offset="0.5" stop-color="#17171d"/>
+      <stop offset="1" stop-color="#0e0e12"/>
     </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#e5b25a"/>
-      <stop offset="1" stop-color="#c8913b"/>
-    </linearGradient>
-    <clipPath id="tileClip">
-      <rect x="0" y="0" width="1024" height="1024" rx="232"/>
-    </clipPath>
-    <mask id="foldCut">
-      <rect x="0" y="0" width="1024" height="1024" fill="white"/>
-      <!-- clip the print's top-right corner on the fold line -->
-      <polygon points="620,172 852,172 852,404" fill="black"/>
-    </mask>
+    <!-- iris: gold, brighter toward the pupil -->
+    <radialGradient id="iris" gradientUnits="userSpaceOnUse" cx="512" cy="448" r="320">
+      <stop offset="0.4" stop-color="#e9bf72"/>
+      <stop offset="1" stop-color="#cf9a44"/>
+    </radialGradient>
   </defs>
 
-  <g clip-path="url(#tileClip)">
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#tile)"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#tile)"/>
 
-    <!-- the print: one solid gold mass -->
-    <rect x="172" y="172" width="680" height="680" rx="160"
-          fill="url(#gold)" mask="url(#foldCut)"/>
+  <!-- aperture: six blades around a rounded-square pupil (the photo frame) -->
+  <path fill="url(#iris)" d="M640 478L640 532A44 44 0 0 1 596 576L583.4 576L473.9 765.7A320 320 0 0 0 747.7 664.5ZM548.8 576L428 576A44 44 0 0 1 414.4 573.9L217.8 573.9A320 320 0 0 0 442.4 760.3ZM385.6 543.9A44 44 0 0 1 384 532L384 478L255.9 256.1A320 320 0 0 0 206.7 543.9ZM384 418L384 364A44 44 0 0 1 428 320L440.6 320L550.1 130.3A320 320 0 0 0 276.3 231.5ZM475.2 320L596 320A44 44 0 0 1 609.6 322.1L806.2 322.1A320 320 0 0 0 581.6 135.7ZM638.4 352.1A44 44 0 0 1 640 364L640 418L768.1 639.9A320 320 0 0 0 817.3 352.1Z"/>
 
-    <!-- folded-back flap -->
-    <polygon points="620,172 852,404 620,404" fill="#a3742b"/>
-
-    <!-- the frame's counter: punched through to the tile -->
-    <rect x="436" y="436" width="152" height="152" rx="44" fill="#15151a"/>
-  </g>
+  <!-- EXIF bar: two off-white pills -->
+  <rect x="352" y="832" width="184" height="64" rx="32" fill="#f1ede4"/>
+  <rect x="572" y="832" width="100" height="64" rx="32" fill="#f1ede4"/>
 </svg>

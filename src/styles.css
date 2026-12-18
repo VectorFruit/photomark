@@ -533,7 +533,8 @@ body.photo-light .ambient-orb-a {
 .brand-icon {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  /* the icon's own tile radius (232 / 1024) */
+  border-radius: 22.7%;
 }
 
 .glass-group {
