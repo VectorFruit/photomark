@@ -146,6 +146,29 @@ function measureFittedText(ctx: CanvasRenderingContext2D, text: string, maxWidth
   return width;
 }
 
+/**
+ * Lettering pressed into card or plastic: the ink plus a light edge just
+ * below-right of it, which is what makes debossed type read as depth.
+ */
+function drawDebossedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  align: CanvasTextAlign,
+  ink: string,
+  edge: string
+): number {
+  if (!text) return 0;
+  const size = parseFloat(ctx.font.match(/(\d+(?:\.\d+)?)px/)?.[1] || '12');
+  const d = Math.max(Math.round(size * 0.09), 1);
+  ctx.fillStyle = edge;
+  drawFittedText(ctx, text, x + d, y + d, maxWidth, align);
+  ctx.fillStyle = ink;
+  return drawFittedText(ctx, text, x, y, maxWidth, align);
+}
+
 /** Draw text with overflow protection (see fitTextSpec). Returns drawn width. */
 function drawFittedText(
   ctx: CanvasRenderingContext2D,
@@ -1017,10 +1040,21 @@ function renderPolaroid(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
     ctx.lineWidth = 1;
     ctx.strokeRect(0, 0, canvasW, canvasH);
-  } else {
-    ctx.fillStyle = config.backgroundType === 'custom' ? (config.customBackgroundColor || '#fbfaf8') : '#fbfaf8';
+  } else if (config.backgroundType === 'custom') {
+    ctx.fillStyle = config.customBackgroundColor || '#fbfaf8';
     ctx.fillRect(0, 0, canvasW, canvasH);
     ctx.strokeStyle = 'rgba(0,0,0,0.06)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0, 0, canvasW, canvasH);
+  } else {
+    // Warm paper with a faint top-to-bottom falloff, like a print under a lamp.
+    const paper = ctx.createLinearGradient(0, 0, 0, canvasH);
+    paper.addColorStop(0, '#fdfcf9');
+    paper.addColorStop(0.6, '#f8f6f0');
+    paper.addColorStop(1, '#efebe2');
+    ctx.fillStyle = paper;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.07)';
     ctx.lineWidth = 1;
     ctx.strokeRect(0, 0, canvasW, canvasH);
   }
@@ -1028,6 +1062,41 @@ function renderPolaroid(
   const shadow = photoShadowFor(config, isFrosted, true);
 
   drawPhotoWithOptionalShadow(ctx, img, pad, pad, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
+
+  // The image sits in a recessed window: the cut edge of the film's glossy
+  // layer shades the top and left, the paper's own edge catches light along
+  // the bottom and right.
+  const lip = Math.max(Math.round(imgW * 0.004), 2);
+  const shadeTop = ctx.createLinearGradient(0, pad, 0, pad + lip * 3);
+  shadeTop.addColorStop(0, 'rgba(0, 0, 0, 0.34)');
+  shadeTop.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = shadeTop;
+  ctx.fillRect(pad, pad, imgW, lip * 3);
+  const shadeLeft = ctx.createLinearGradient(pad, 0, pad + lip * 3, 0);
+  shadeLeft.addColorStop(0, 'rgba(0, 0, 0, 0.26)');
+  shadeLeft.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = shadeLeft;
+  ctx.fillRect(pad, pad, lip * 3, imgH);
+
+  ctx.strokeStyle = isDarkBg ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad - 1, pad + imgH + 1);
+  ctx.lineTo(pad + imgW + 1, pad + imgH + 1);
+  ctx.lineTo(pad + imgW + 1, pad - 1);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.20)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(pad - 0.5, pad - 0.5, imgW + 1, imgH + 1);
+
+  // The chin: the reagent pod leaves a soft shadow right under the image.
+  const podH = Math.round(bottomExtra * 0.3);
+  const pod = ctx.createLinearGradient(0, pad + imgH, 0, pad + imgH + podH);
+  pod.addColorStop(0, isDarkBg ? 'rgba(0, 0, 0, 0.22)' : 'rgba(60, 45, 20, 0.07)');
+  pod.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = pod;
+  ctx.fillRect(pad, pad + imgH + 1, imgW, podH);
 
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const fontSize = Math.max(Math.round(20 * fontScale), 15);
@@ -2096,12 +2165,17 @@ function renderCinematicFrame(
 }
 
 /**
- * The base a stock is developed onto, plus the ink that carries on it: a C-41
- * colour negative keeps its orange mask, B&W lands on graphite grey and E-6
- * slide film is clear, so it reads near black. Shared by the film templates so
- * the same stock never appears on two different bases.
+ * How a stock's strip looks on a light table. The rebate around the frames
+ * was exposed in manufacture, so it is near black whatever the stock; what
+ * differs is the edge print and what glows through the perforations — the
+ * orange mask of a C-41 colour negative, the clear base of slide and B&W
+ * film. Shared by the film templates so the same stock never appears on two
+ * different bases.
  */
-function filmBaseFor(filmSimulation: string, make: string): { base: string; ink: string; dimInk: string; negative: boolean } {
+function filmBaseFor(
+  filmSimulation: string,
+  make: string
+): { base: string; ink: string; dimInk: string; hole: string; holeShade: string; negative: boolean } {
   const tag = filmSimulation + ' ' + make;
   const slide = /velvia|provia|ektachrome|astia|sensia|e100|e-6|slide|chrome/i.test(tag);
   // A Leica body with no film simulation falls back to Monopan, so it has to
@@ -2111,12 +2185,33 @@ function filmBaseFor(filmSimulation: string, make: string): { base: string; ink:
     (!filmSimulation && /leica/i.test(make));
   const fuji = /fuji|provia|velvia|eterna|classic|astia/i.test(tag);
   if (!slide && !bw) {
-    return { base: '#b9651c', ink: 'rgba(56, 27, 6, 0.95)', dimInk: 'rgba(56, 27, 6, 0.62)', negative: true };
+    // Kodak prints its edge data in amber, Fuji in green.
+    const ink = fuji ? '#4ade80' : '#f5a524';
+    return {
+      base: '#17110c',
+      ink,
+      dimInk: fuji ? 'rgba(74, 222, 128, 0.5)' : 'rgba(245, 165, 36, 0.55)',
+      hole: '#cf7a30',
+      holeShade: '#8f4f1c',
+      negative: true,
+    };
+  }
+  if (bw) {
+    return {
+      base: '#18191c',
+      ink: '#e9e4d6',
+      dimInk: 'rgba(233, 228, 214, 0.5)',
+      hole: '#d6d0c2',
+      holeShade: '#9a958a',
+      negative: false,
+    };
   }
   return {
-    base: bw ? '#191a1d' : '#0a0a0c',
-    ink: fuji ? '#34d399' : '#f59e0b',
-    dimInk: fuji ? 'rgba(52, 211, 153, 0.45)' : 'rgba(245, 158, 11, 0.45)',
+    base: '#0a0a0c',
+    ink: fuji ? '#34d399' : '#f2c14e',
+    dimInk: fuji ? 'rgba(52, 211, 153, 0.45)' : 'rgba(242, 193, 78, 0.5)',
+    hole: '#ded8ca',
+    holeShade: '#a39e93',
     negative: false,
   };
 }
@@ -2215,30 +2310,26 @@ function renderFilmRollFrame(
   const startX = Math.round((canvasW - totalHoles * pitch) / 2);
 
   const drawSprockets = (yCenter: number) => {
+    const rim = Math.max(Math.round(holeH * 0.045), 1);
     for (let i = 0; i < totalHoles; i++) {
       const hx = startX + i * pitch;
       const hy = yCenter - holeH / 2;
 
-      ctx.fillStyle = '#000000';
+      // Light through the perforation: the stock's own base colour, darker
+      // under the thickness of the film at the top edge.
+      const glow = ctx.createLinearGradient(0, hy, 0, hy + holeH);
+      glow.addColorStop(0, film.holeShade);
+      glow.addColorStop(0.4, film.hole);
+      glow.addColorStop(1, film.hole);
+      ctx.fillStyle = glow;
       roundRect(ctx, hx, hy, holeW, holeH, holeRadius);
       ctx.fill();
 
-      // Top and left highlight (punch cut bevel)
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(hx + holeRadius, hy + holeRadius, holeRadius, Math.PI, 1.5 * Math.PI);
-      ctx.lineTo(hx + holeW - holeRadius, hy);
+      // Punch-cut rim
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.lineWidth = rim;
+      roundRect(ctx, hx, hy, holeW, holeH, holeRadius);
       ctx.stroke();
-
-      // Bottom inner shadow
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
-      ctx.beginPath();
-      ctx.arc(hx + holeW - holeRadius, hy + holeH - holeRadius, holeRadius, 0, 0.5 * Math.PI);
-      ctx.lineTo(hx + holeRadius, hy + holeH);
-      ctx.stroke();
-      ctx.restore();
     }
   };
 
@@ -2427,14 +2518,14 @@ function renderMediumFormatFrame(
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.05)), 28);
   const topRebateH = Math.max(Math.round(imgH * 0.065), Math.round(40 * fontScale));
   const bottomRebateH = Math.max(Math.round(imgH * 0.12), Math.round(88 * fontScale));
-  const shutterLineH = Math.max(Math.round(14 * fontScale), 10);
+  const filmGapH = Math.max(Math.round(14 * fontScale), 10);
   // The negative is one piece resting on the mat: the frame plus a rebate above
   // and below it, and a thin film edge either side to carry the gate notches.
   const sideRebate = Math.max(Math.round(imgW * 0.028), 14);
   const lowerRebateH = Math.max(Math.round(imgH * 0.045), 22);
 
   const canvasW = imgW + (padX + sideRebate) * 2;
-  const canvasH = imgH + padX + topRebateH + bottomRebateH + shutterLineH + lowerRebateH;
+  const canvasH = imgH + padX + topRebateH + bottomRebateH + filmGapH + lowerRebateH;
 
   prepareCanvas(canvas, ctx, canvasW, canvasH);
 
@@ -2470,6 +2561,10 @@ function renderMediumFormatFrame(
   ctx.fillStyle = film.base;
   ctx.fillRect(filmX, filmY, filmW, filmH);
   ctx.restore();
+  // Hairline so the film still separates from a dark mat
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(filmX - 0.5, filmY - 0.5, filmW + 1, filmH + 1);
 
   // Draw photo with the shadow of the active background material
   const isFrosted = config.backgroundType === 'frosted_blur';
@@ -2477,7 +2572,7 @@ function renderMediumFormatFrame(
   drawPhotoWithOptionalShadow(ctx, img, photoX, photoY, imgW, imgH, config.borderRadius, shadow.blur, shadow.opacity, shadow.offsetX);
 
   // Crisp frame edge where the exposure sits on the film
-  ctx.strokeStyle = film.negative ? 'rgba(60, 28, 6, 0.45)' : 'rgba(255, 255, 255, 0.12)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
   ctx.lineWidth = 1;
   ctx.strokeRect(photoX - 0.5, photoY - 0.5, imgW + 1, imgH + 1);
 
@@ -2499,7 +2594,7 @@ function renderMediumFormatFrame(
     ctx.fill();
 
     // Delicate highlight stroke on notch rim
-    ctx.strokeStyle = film.negative ? 'rgba(70, 34, 8, 0.55)' : 'rgba(255, 255, 255, 0.22)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(photoX - 0.5, ny - notchH / 2);
@@ -2529,7 +2624,13 @@ function renderMediumFormatFrame(
   ctx.fillStyle = film.ink;
 
   const topLeftText = `120 · ${gateName}`;
-  const filmStock = (config.filmSimulation || 'KODAK TRI-X 400').toUpperCase();
+  // The stock named on the edge has to match the ink it is printed in.
+  const defaultStock = /leica/i.test(exif.make || '')
+    ? 'LEICA MONOPAN 400'
+    : /fuji/i.test(exif.make || '')
+      ? 'FUJICOLOR PRO 400H'
+      : 'KODAK PORTRA 400';
+  const filmStock = (config.filmSimulation || defaultStock).toUpperCase();
   const topCenterText = `[ ${filmStock} ]`;
   const frameCounter = config.filmFrameNo ? `№ ${config.filmFrameNo.trim()}` : (config.filmExp ? formatFilmExp(config.filmExp) : 'EXP 12');
   const topRightText = `▶ ${frameCounter} ▷`;
@@ -2543,34 +2644,15 @@ function renderMediumFormatFrame(
   ctx.fillStyle = film.dimInk;
   drawFittedText(ctx, `▷ ${config.filmFrameNo.trim() || '12'} ◁`, canvasW / 2, lowerTextY, Math.round(imgW * 0.5), 'center');
 
-  // Middle Accent: Amber Shutter Line & Indicator Scale
-  const shutterY = filmBottom + Math.round(shutterLineH * 0.55);
-  ctx.save();
-  ctx.strokeStyle = isDark ? '#f97316' : '#ea580c';
-  ctx.lineWidth = Math.max(Math.round(1.5 * fontScale), 1);
-  ctx.beginPath();
-  ctx.moveTo(photoX, shutterY);
-  ctx.lineTo(photoX + imgW, shutterY);
-  ctx.stroke();
-
-  // Shutter scale tick mark in center
-  const tickH = Math.max(Math.round(4 * fontScale), 3);
-  const centerTickX = canvasW / 2;
-  ctx.beginPath();
-  ctx.moveTo(centerTickX, shutterY - tickH);
-  ctx.lineTo(centerTickX, shutterY + tickH);
-  ctx.stroke();
-  ctx.restore();
-
   // Bottom Information Area
-  const bottomAreaY = shutterY + Math.round(shutterLineH * 0.6);
+  const bottomAreaY = filmBottom + Math.round(filmGapH * 0.6);
   const bottomContentH = canvasH - bottomAreaY - Math.round(padX * 0.3);
   const shiftY = contentVerticalShift(config.contentVerticalOffset || 0, Math.max(0, bottomContentH * 0.2));
   const lineY1 = bottomAreaY + Math.round(bottomContentH * 0.35) + shiftY;
   const lineY2 = bottomAreaY + Math.round(bottomContentH * 0.72) + shiftY;
 
-  const mainFontSize = Math.max(Math.round(15 * fontScale), 12);
-  const subFontSize = Math.max(Math.round(12 * fontScale), 10);
+  const mainFontSize = Math.max(Math.round(17 * fontScale), 13);
+  const subFontSize = Math.max(Math.round(13 * fontScale), 11);
   const fontFam = config.fontFamily || 'Noto Sans SC';
 
   // Left: Camera Model & Lens
@@ -2860,7 +2942,7 @@ function renderStreetSplitFrame(
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
   const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.045)), 22);
-  const barH = Math.max(Math.round(imgH * (config.bottomBarHeightPercent / 100)), Math.round(88 * fontScale));
+  const barH = Math.max(Math.round(imgH * (config.bottomBarHeightPercent / 100)), Math.round(96 * fontScale));
 
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padX + barH;
@@ -2908,8 +2990,8 @@ function renderStreetSplitFrame(
   ctx.stroke();
 
   const fontFam = config.fontFamily || 'Noto Sans SC';
-  const mainFontSize = Math.max(Math.round(15 * fontScale), 12);
-  const subFontSize = Math.max(Math.round(11 * fontScale), 9);
+  const mainFontSize = Math.max(Math.round(17 * fontScale), 13);
+  const subFontSize = Math.max(Math.round(12.5 * fontScale), 10);
   const rightMaxW = canvasW - padX - splitX - Math.round(16 * fontScale);
 
   const shiftY = contentVerticalShift(config.contentVerticalOffset || 0, Math.max(0, barH * 0.2));
@@ -2986,10 +3068,10 @@ function renderStreetSplitFrame(
   const drawMatrixCell = (label: string, val: string, x: number, y: number, maxW: number) => {
     ctx.font = `500 ${subFontSize * 0.85}px 'Brass Mono', monospace`;
     ctx.fillStyle = isDark
-      ? 'rgba(255, 255, 255, 0.40)'
+      ? 'rgba(255, 255, 255, 0.55)'
       : isFrosted
         ? '#151c2a'
-        : 'rgba(0, 0, 0, 0.38)';
+        : 'rgba(0, 0, 0, 0.50)';
     const lblW = ctx.measureText(label).width;
     ctx.fillText(label, x, y);
 
@@ -3051,9 +3133,9 @@ function renderSlideMountFrame(
   modelMarkImg?: HTMLImageElement | null
 ) {
   const fontScale = (imgW / 1200) * config.fontSizeScale;
-  const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.06)), 32);
-  const topBarH = Math.max(Math.round(imgH * 0.08), Math.round(50 * fontScale));
-  const bottomBarH = Math.max(Math.round(imgH * 0.12), Math.round(76 * fontScale));
+  const padX = Math.max(Math.round(imgW * Math.max(config.paddingPercent / 100, 0.07)), 34);
+  const topBarH = Math.max(Math.round(imgH * 0.09), Math.round(54 * fontScale));
+  const bottomBarH = Math.max(Math.round(imgH * 0.13), Math.round(80 * fontScale));
 
   const canvasW = imgW + padX * 2;
   const canvasH = imgH + padX + topBarH + bottomBarH;
@@ -3085,45 +3167,61 @@ function renderSlideMountFrame(
   ctx.lineWidth = 1;
   ctx.strokeRect(moldInset - 0.5, moldInset - 0.5, canvasW - moldInset * 2 + 1, canvasH - moldInset * 2 + 1);
 
-  // Draw Photo cleanly
+  // The mount's window is cut a little larger than the frame, so the film base
+  // shows as a thin black edge inside it — the look of a mounted transparency.
+  const filmEdge = Math.max(Math.round(imgW * 0.011), 4);
+  const winX = photoX - filmEdge;
+  const winY = photoY - filmEdge;
+  const winW = imgW + filmEdge * 2;
+  const winH = imgH + filmEdge * 2;
+  const winR = Math.max(Math.round(imgW * 0.012), 4);
+
+  ctx.save();
+  roundRect(ctx, winX, winY, winW, winH, winR);
+  ctx.fillStyle = '#0b0b0d';
+  ctx.fill();
+  ctx.clip();
   drawPhotoWithOptionalShadow(ctx, img, photoX, photoY, imgW, imgH, config.borderRadius, 0, 0);
 
-  // Inset Aperture Bevel Cutout Shadow
+  // Inset Aperture Bevel Cutout Shadow: the card's thickness above the film
   const bevelW = Math.max(Math.round(4 * fontScale), 3);
-  const topAperture = ctx.createLinearGradient(photoX, photoY, photoX, photoY + bevelW * 2);
-  topAperture.addColorStop(0, 'rgba(0, 0, 0, 0.35)');
+  const topAperture = ctx.createLinearGradient(0, winY, 0, winY + bevelW * 2);
+  topAperture.addColorStop(0, 'rgba(0, 0, 0, 0.45)');
   topAperture.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = topAperture;
-  ctx.fillRect(photoX, photoY, imgW, bevelW * 2);
+  ctx.fillRect(winX, winY, winW, bevelW * 2);
 
-  const leftAperture = ctx.createLinearGradient(photoX, photoY, photoX + bevelW * 2, photoY);
-  leftAperture.addColorStop(0, 'rgba(0, 0, 0, 0.35)');
+  const leftAperture = ctx.createLinearGradient(winX, 0, winX + bevelW * 2, 0);
+  leftAperture.addColorStop(0, 'rgba(0, 0, 0, 0.45)');
   leftAperture.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = leftAperture;
-  ctx.fillRect(photoX, photoY, bevelW * 2, imgH);
+  ctx.fillRect(winX, winY, bevelW * 2, winH);
+  ctx.restore();
 
   // Bottom & Right aperture rim highlight
   ctx.save();
-  ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.75)';
+  ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.8)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(photoX, photoY + imgH);
-  ctx.lineTo(photoX + imgW, photoY + imgH);
-  ctx.lineTo(photoX + imgW, photoY);
+  ctx.moveTo(winX + winR, winY + winH + 1);
+  ctx.lineTo(winX + winW - winR, winY + winH + 1);
+  ctx.quadraticCurveTo(winX + winW + 1, winY + winH + 1, winX + winW + 1, winY + winH - winR);
+  ctx.lineTo(winX + winW + 1, winY + winR);
   ctx.stroke();
   ctx.restore();
 
   // Top Mold Markings (Debossed lettering)
   const topTextY = Math.round(topBarH * 0.52);
-  const fontSizeTop = Math.max(Math.round(11 * fontScale), 9.5);
+  const fontSizeTop = Math.max(Math.round(12 * fontScale), 10);
   ctx.font = `600 ${fontSizeTop}px 'Brass Mono', 'Courier New', monospace`;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isDark ? '#9ca3af' : '#57534e';
 
   const topLeftText = '▲ THIS SIDE TOWARDS SCREEN';
   const processStock = `PROCESS E-6 · ${(config.filmSimulation || 'FUJICHROME').toUpperCase()}`;
-  drawFittedText(ctx, topLeftText, photoX, topTextY, Math.round(imgW * 0.45), 'left');
-  drawFittedText(ctx, processStock, canvasW - photoX, topTextY, Math.round(imgW * 0.45), 'right');
+  const moldInk = isDark ? '#9ca3af' : '#57534e';
+  const moldEdge = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.9)';
+  drawDebossedText(ctx, topLeftText, photoX, topTextY, Math.round(imgW * 0.45), 'left', moldInk, moldEdge);
+  drawDebossedText(ctx, processStock, canvasW - photoX, topTextY, Math.round(imgW * 0.45), 'right', moldInk, moldEdge);
 
   // Bottom Information
   const bottomAreaY = photoY + imgH;
@@ -3132,8 +3230,8 @@ function renderSlideMountFrame(
   const lineY1 = bottomAreaY + Math.round(bottomContentH * 0.38) + shiftY;
   const lineY2 = bottomAreaY + Math.round(bottomContentH * 0.72) + shiftY;
 
-  const mainFontSize = Math.max(Math.round(14 * fontScale), 11.5);
-  const subFontSize = Math.max(Math.round(11.5 * fontScale), 9.5);
+  const mainFontSize = Math.max(Math.round(16 * fontScale), 12);
+  const subFontSize = Math.max(Math.round(12.5 * fontScale), 10);
   const fontFam = config.fontFamily || 'Noto Sans SC';
 
   // Left: Camera & Optics

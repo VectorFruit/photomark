@@ -14,6 +14,18 @@ function isImagePath(path: string): boolean {
   return IMAGE_EXT_RE.test(path);
 }
 
+/**
+ * exifr hands DateTimeOriginal over as a Date; the desktop reader returns the
+ * raw EXIF string. Keep one shape so watermarks read the same in both modes.
+ */
+function formatExifDateTime(value: unknown): string {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${value.getFullYear()}:${p(value.getMonth() + 1)}:${p(value.getDate())} ${p(value.getHours())}:${p(value.getMinutes())}:${p(value.getSeconds())}`;
+  }
+  return String(value);
+}
+
 export class ImportManager {
   private fileInputEl: HTMLInputElement | null;
   private dropOverlayEl: HTMLElement | null;
@@ -326,7 +338,7 @@ export class ImportManager {
     if (focal35 !== undefined) exif.focal_length_35mm = `${focal35.toFixed(0)}mm`;
 
     const dt = getTag(['DateTimeOriginal'], 36867);
-    if (dt) exif.datetime = String(dt);
+    if (dt) exif.datetime = formatExifDateTime(dt);
 
     const expBias = this.exifToNumber(getTag(['ExposureBiasValue'], 37380));
     if (expBias !== undefined) {
