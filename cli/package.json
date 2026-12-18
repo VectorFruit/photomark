@@ -1,6 +1,6 @@
 {
   "name": "photomark-cli",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "private": true,
   "description": "Experimental headless CLI for PhotoMark: batch EXIF watermark framing for scripts and agents",
   "license": "GPL-3.0-or-later",
