@@ -106,8 +106,8 @@ export class PhotoListController {
       const delBtn = document.createElement('button');
       delBtn.className = 'frame-remove';
       delBtn.innerHTML = iconSvg('x', 11);
-      delBtn.title = t('从列表移除当前照片');
-      delBtn.setAttribute('aria-label', t('从列表移除当前照片'));
+      delBtn.title = t('从列表移除照片');
+      delBtn.setAttribute('aria-label', t('从列表移除照片'));
       delBtn.onclick = (e) => {
         e.stopPropagation();
         store.removePhoto(idx);
@@ -117,8 +117,10 @@ export class PhotoListController {
       card.appendChild(no);
       card.appendChild(delBtn);
 
-      card.addEventListener('dragstart', () => {
+      card.addEventListener('dragstart', (e) => {
         this.dragFromIndex = idx;
+        e.dataTransfer?.setData('text/plain', String(idx));
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
         card.classList.add('dragging');
       });
       card.addEventListener('dragend', () => {
@@ -128,6 +130,7 @@ export class PhotoListController {
       });
       card.addEventListener('dragover', (e) => {
         e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         card.classList.add('drag-over');
       });
       card.addEventListener('dragleave', () => card.classList.remove('drag-over'));

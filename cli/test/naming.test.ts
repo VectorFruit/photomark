@@ -35,6 +35,11 @@ describe('output naming (parity with ExportManager)', () => {
   it('falls back when the template renders empty', () => {
     assert.equal(buildOutputName({ filename: 'a.jpg', exif: {} }, 0, '{model}', 'webp'), 'a_framed.webp');
   });
+
+  it('ignores surrounding whitespace in the template (parity with ExportManager)', () => {
+    assert.equal(buildOutputName(photo, 0, '   ', 'jpeg'), 'DSC_0427_framed.jpg');
+    assert.equal(buildOutputName(photo, 0, '  {filename}_x  ', 'jpeg'), 'DSC_0427_x.jpg');
+  });
 });
 
 describe('unique output paths', () => {

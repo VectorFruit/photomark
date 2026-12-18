@@ -123,13 +123,21 @@ export class AmbientController {
   public applyPalette(palette: string) {
     document.documentElement.setAttribute('data-palette', palette);
     const swatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.swatch'));
-    swatches.forEach((s) => s.classList.toggle('active', s.dataset.palette === palette));
+    swatches.forEach((s) => {
+      const active = s.dataset.palette === palette;
+      s.classList.toggle('active', active);
+      s.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
   }
 
   public applyFxIntensity(level: FxIntensity) {
     document.documentElement.setAttribute('data-fx', level);
     const fxBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.fx-btn'));
-    fxBtns.forEach((b) => b.classList.toggle('active', b.dataset.fx === level));
+    fxBtns.forEach((b) => {
+      const active = b.dataset.fx === level;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
   }
 
   public applyPhotoLight(on: boolean) {
@@ -200,5 +208,13 @@ export class AmbientController {
 
   private setAmbientPhotoColor(r: number, g: number, b: number) {
     document.documentElement.style.setProperty('--ambient-photo', `${r} ${g} ${b}`);
+  }
+
+  /** Drop the active photo's glow when the list is cleared. */
+  public clearPhoto() {
+    const canvas = this.ambientCanvas;
+    const ctx = this.ambientCtx;
+    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    document.documentElement.style.removeProperty('--ambient-photo');
   }
 }

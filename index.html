@@ -372,7 +372,7 @@
               </div>
           </div>
 
-  <div class="settings-group">
+  <div class="settings-group" id="group-frame-bg" data-tpl="bottom_bar,border,polaroid,center_brand,medium_format,museum_matte,street_split,slide_mount">
             <div class="group-title">相框背景</div>
             <div class="bg-type-grid">
               <button type="button" class="bg-type-btn active" data-bg="white">纯白相框</button>
@@ -399,7 +399,7 @@
   <div class="settings-group">
             <div class="group-title">相框细节微调</div>
 
-            <div class="control-block" id="block-font-family" data-tpl="*" data-tpl-except="film_roll,slide_mount">
+            <div class="control-block" id="block-font-family" data-tpl="*" data-tpl-except="film_roll">
               <div class="control-row">
                 <span class="control-label">字体</span>
               </div>
@@ -496,7 +496,7 @@
             </div>
 
             <!-- Shadow Slider -->
-            <div class="control-block" id="block-shadow" data-tpl="bottom_bar,border,center_brand,medium_format,street_split" hidden>
+            <div class="control-block" id="block-shadow" data-tpl="bottom_bar,border,polaroid,center_brand,medium_format,street_split" hidden>
               <div class="control-row">
                 <span class="control-label">照片立体阴影 <span class="val-badge" id="val-shadow">15</span></span>
                 <button class="btn-reset-single" data-icon="rotate-ccw" data-reset="shadow" title="恢复默认阴影" aria-label="恢复默认阴影"></button>
@@ -548,7 +548,7 @@
             <input type="text" id="cfg-custom-note" placeholder="例如: Photo by Alex" />
           </div>
 
-  <div class="settings-group" id="group-brand-logo" data-tpl="*" data-tpl-except="minimal_badge">
+  <div class="settings-group" id="group-brand-logo" data-tpl="*">
             <div class="group-title">相机与品牌 Logo</div>
             <div class="control-row">
               <span class="control-label">显示品牌 Logo</span>
@@ -581,7 +581,7 @@
               </button>
               <img id="custom-logo-thumb" alt="" hidden />
               <button id="btn-clear-custom-logo" class="icon-btn" data-icon="x" title="清除自定义印章" aria-label="清除自定义印章"></button>
-              <input type="file" id="input-custom-logo-file" accept="image/png,image/svg+xml,image/jpeg" hidden />
+              <input type="file" id="input-custom-logo-file" accept="image/png,image/svg+xml,image/jpeg,image/webp" hidden />
             </div>
 
             <!-- Logo Size Slider -->

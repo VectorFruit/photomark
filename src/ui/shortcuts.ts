@@ -39,6 +39,13 @@ export class ShortcutsController {
     if (!this.modalEl) return;
     const target = show !== undefined ? show : this.modalEl.hidden;
     this.modalEl.hidden = !target;
+    const btn = document.getElementById('btn-shortcuts');
+    btn?.setAttribute('aria-expanded', target ? 'true' : 'false');
+    if (target) {
+      document.getElementById('btn-shortcuts-close')?.focus();
+    } else if (this.modalEl.contains(document.activeElement)) {
+      btn?.focus();
+    }
   }
 
   /** True while any modal overlay (confirm / progress / shortcuts) is open. */
@@ -51,11 +58,24 @@ export class ShortcutsController {
   private bindEvents() {
     document.getElementById('btn-shortcuts')?.addEventListener('click', () => this.toggleModal());
     document.getElementById('btn-shortcuts-close')?.addEventListener('click', () => this.toggleModal(false));
+    this.modalEl?.addEventListener('click', (e) => {
+      if (e.target === this.modalEl) this.toggleModal(false);
+    });
 
     window.addEventListener('keydown', (e) => {
       // Ignore shortcut if user is typing in an input
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') {
+      const target = e.target as HTMLElement | null;
+      if (
+        !target ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'SELECT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable
+      ) {
+        return;
+      }
+      // Let browser/OS shortcuts (Ctrl+F, Cmd+E, ...) through untouched.
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
 
@@ -63,15 +83,18 @@ export class ShortcutsController {
       // the shortcut sheet); global actions like export or compare must not
       // fire behind a dialog.
       const isToggleHelp = e.key === '?' || (e.shiftKey && e.key === '/');
-      if (this.isModalOpen() && e.key !== 'Escape' && !isToggleHelp) {
+      const shortcutsOpen = !!this.modalEl && !this.modalEl.hidden;
+      if (this.isModalOpen()) {
+        if (shortcutsOpen && (isToggleHelp || e.key === 'Escape')) {
+          e.preventDefault();
+          this.toggleModal(false);
+        }
         return;
       }
 
       if (isToggleHelp) {
         e.preventDefault();
-        this.toggleModal();
-      } else if (e.key === 'Escape') {
-        this.toggleModal(false);
+        this.toggleModal(true);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         this.onPrevPhoto();
@@ -97,13 +120,15 @@ export class ShortcutsController {
         e.preventDefault();
         this.onZoomOut();
       } else if (e.key === 'e' || e.key === 'E') {
-        if (!e.ctrlKey && !e.metaKey) {
+        if (!e.repeat) {
           e.preventDefault();
           this.onExport();
         }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        this.onDeleteCurrent();
+        if (!e.repeat) {
+          e.preventDefault();
+          this.onDeleteCurrent();
+        }
       }
     });
 

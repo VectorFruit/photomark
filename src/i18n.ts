@@ -214,6 +214,8 @@ const zhToEn: Record<string, string> = {
   '已跳过 ': 'Skipped ',
   ' 张重复照片': ' duplicate photo(s)',
   '自定义 Logo 读取失败': 'Failed to read custom logo',
+  '加载自定义 Logo 失败': 'Failed to load custom logo',
+  '无法打开文件选择器': 'Unable to open the file picker',
   '设置保存失败': 'Failed to save settings',
   '已清除自定义 Logo': 'Custom logo cleared',
   '已启用仅对当前照片微调': 'Fine-tuning this photo only',
@@ -250,6 +252,11 @@ const zhToEn: Record<string, string> = {
   // '自定义印章 / Logo') substring-replace inside these sentences.
   '可拖动滑杆或直接输入数值，100% 为最高画质。': 'Drag the slider or type a value; 100% is the best quality.',
   '自定义印章 / Logo 已加载': 'Custom logo / stamp loaded',
+  '从列表移除照片': 'Remove photo from list',
+  '确定要将当前全部参数重置为默认配置吗？': 'Reset all current settings to their defaults?',
+  '部分照片导出失败: {ok} 成功, {fail} 失败': 'Some photos failed to export: {ok} succeeded, {fail} failed',
+  '语言 / Language': 'Language',
+  '语言': 'Language',
 };
 
 export function t(key: string, params?: Record<string, any>): string {
@@ -317,7 +324,9 @@ export function applyLanguage() {
 
   const attrs = Array.from(document.querySelectorAll<HTMLElement>('[placeholder], [title], [aria-label]'));
   for (const el of attrs) {
-    if (skip && skip.contains(el)) continue;
+    // Keep the language picker's own options native, but its title/aria-label
+    // are still UI chrome and should follow the interface language.
+    if (skip && skip !== el && skip.contains(el)) continue;
     if (isI18nSkipped(el)) continue;
     let map = originalAttrs.get(el);
     if (!map) {

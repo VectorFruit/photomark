@@ -49,7 +49,6 @@ class Store {
   public photos: PhotoItem[] = [];
   public activeIndex: number = -1;
   public globalConfig: FrameConfig = { ...DEFAULT_FRAME_CONFIG };
-  public perPhotoOverrideEnabled: boolean = false;
   public exportSettings: ExportSettings = {
     format: 'jpeg',
     quality: 100,
@@ -113,12 +112,13 @@ class Store {
 
   /**
    * Update active configuration.
-   * If per-photo override is active for the current photo, modifies its override;
-   * otherwise updates global config.
+   * A photo with an independent override edits that override (so "apply to
+   * current photo only" keeps meaning exactly that); otherwise the change is
+   * written to the shared global config.
    */
   public updateActiveConfig(partial: Partial<FrameConfig>) {
     const photo = this.getActivePhoto();
-    if (this.perPhotoOverrideEnabled && photo) {
+    if (photo && photo.configOverride) {
       photo.configOverride = { ...(photo.configOverride || {}), ...partial };
     } else {
       Object.assign(this.globalConfig, partial);
@@ -130,8 +130,9 @@ class Store {
 
   public resetActiveConfigToDefault() {
     const photo = this.getActivePhoto();
-    if (this.perPhotoOverrideEnabled && photo) {
-      photo.configOverride = undefined;
+    if (photo && photo.configOverride) {
+      // Keep the photo independent, but reset its values to the defaults.
+      photo.configOverride = { ...DEFAULT_FRAME_CONFIG };
     } else {
       this.globalConfig = { ...DEFAULT_FRAME_CONFIG };
       this.persistConfig();
@@ -142,29 +143,37 @@ class Store {
 
   /**
    * Mutators that can shift the active photo must emit active_index_changed +
-   * config_changed afterwards (like reorderPhotos does), or consumers keyed to
-   * the active photo — the settings panel above all — keep showing the previous
-   * photo's config while the canvas already renders the new one.
+   * config_changed afterwards, or consumers keyed to the active photo — the
+   * settings panel above all — keep showing the previous photo's config while
+   * the canvas already renders the new one. Compare both the index and the
+   * active photo object: removing the active photo replaces it in place with
+   * the same index, which still changes what is selected.
    */
-  private emitIfActiveIndexChanged(prevActiveIndex: number) {
-    if (this.activeIndex === prevActiveIndex) return;
+  private emitIfActiveChanged(prevActiveIndex: number, prevActivePhoto: PhotoItem | null) {
+    const activePhoto = this.getActivePhoto();
+    if (this.activeIndex === prevActiveIndex && activePhoto === prevActivePhoto) return;
     this.emit({ type: 'active_index_changed', index: this.activeIndex });
     this.emit({ type: 'config_changed', config: this.getActiveConfig() });
   }
 
   public setPhotos(photos: PhotoItem[]) {
     const prevActiveIndex = this.activeIndex;
+    const prevActivePhoto = this.getActivePhoto();
     this.photos = photos;
+    if (this.activeIndex < 0 && photos.length > 0) {
+      this.activeIndex = 0;
+    }
     if (this.activeIndex >= photos.length) {
       this.activeIndex = photos.length - 1;
     }
     this.emit({ type: 'photos_changed' });
-    this.emitIfActiveIndexChanged(prevActiveIndex);
+    this.emitIfActiveChanged(prevActiveIndex, prevActivePhoto);
     this.emit({ type: 'render_needed' });
   }
 
   public addPhotos(newPhotos: PhotoItem[]) {
     const prevActiveIndex = this.activeIndex;
+    const prevActivePhoto = this.getActivePhoto();
     const wasEmpty = this.photos.length === 0;
     const existingIds = new Set(this.photos.map((p) => p.id));
     const fresh = newPhotos.filter((p) => {
@@ -178,7 +187,7 @@ class Store {
       this.activeIndex = 0;
     }
     this.emit({ type: 'photos_changed' });
-    this.emitIfActiveIndexChanged(prevActiveIndex);
+    this.emitIfActiveChanged(prevActiveIndex, prevActivePhoto);
     this.emit({ type: 'render_needed' });
     return { added: fresh.length, skipped };
   }
@@ -186,21 +195,49 @@ class Store {
   public removePhoto(index: number) {
     if (index < 0 || index >= this.photos.length) return;
     const prevActiveIndex = this.activeIndex;
+    const prevActivePhoto = this.getActivePhoto();
+    const removingActive = index === prevActiveIndex;
     this.photos.splice(index, 1);
-    if (this.activeIndex >= this.photos.length) {
+    if (prevActivePhoto && !removingActive) {
+      // Removing a photo before the active one must keep the same photo
+      // selected (it simply shifts one slot left).
+      this.activeIndex = this.photos.indexOf(prevActivePhoto);
+    } else if (this.activeIndex >= this.photos.length) {
       this.activeIndex = this.photos.length - 1;
     }
     this.emit({ type: 'photos_changed' });
-    this.emitIfActiveIndexChanged(prevActiveIndex);
+    this.emitIfActiveChanged(prevActiveIndex, prevActivePhoto);
     this.emit({ type: 'render_needed' });
   }
 
   public clearPhotos() {
     const prevActiveIndex = this.activeIndex;
+    const prevActivePhoto = this.getActivePhoto();
     this.photos = [];
     this.activeIndex = -1;
     this.emit({ type: 'photos_changed' });
-    this.emitIfActiveIndexChanged(prevActiveIndex);
+    this.emitIfActiveChanged(prevActiveIndex, prevActivePhoto);
+    this.emit({ type: 'render_needed' });
+  }
+
+  /**
+   * Toggle whether the active photo owns an independent config. Turning it on
+   * seeds the override from the current global config so the look does not
+   * jump; turning it off drops the override and follows the global config
+   * again. Store mutations keep the strip badge and settings panel in sync.
+   */
+  public setPerPhotoOverrideEnabled(on: boolean) {
+    const photo = this.getActivePhoto();
+    if (!photo) return;
+    if (on) {
+      if (photo.configOverride) return;
+      photo.configOverride = { ...this.globalConfig };
+    } else {
+      if (!photo.configOverride) return;
+      photo.configOverride = undefined;
+    }
+    this.emit({ type: 'photos_changed' });
+    this.emit({ type: 'config_changed', config: this.getActiveConfig() });
     this.emit({ type: 'render_needed' });
   }
 
@@ -210,25 +247,13 @@ class Store {
    * selected and emits photos_changed, which is what persists the new order
    * (session restore + photo list re-render).
    */
-  /**
-   * Toggle per-photo override mode through the store instead of writing the
-   * field directly: the photo-list badge and session persistence key off
-   * photos_changed, and the settings panel needs config_changed to re-sync.
-   */
-  public setPerPhotoOverrideEnabled(on: boolean) {
-    if (this.perPhotoOverrideEnabled === on) return;
-    this.perPhotoOverrideEnabled = on;
-    this.emit({ type: 'photos_changed' });
-    this.emit({ type: 'config_changed', config: this.getActiveConfig() });
-    this.emit({ type: 'render_needed' });
-  }
-
   public reorderPhotos(from: number, to: number) {
     const len = this.photos.length;
     if (from < 0 || from >= len || to < 0 || to >= len || from === to) return;
 
     const activePhoto = this.getActivePhoto();
     const prevActiveIndex = this.activeIndex;
+    const prevActivePhoto = activePhoto;
 
     const [moved] = this.photos.splice(from, 1);
     this.photos.splice(to, 0, moved);
@@ -239,10 +264,7 @@ class Store {
     }
 
     this.emit({ type: 'photos_changed' });
-    if (this.activeIndex !== prevActiveIndex) {
-      this.emit({ type: 'active_index_changed', index: this.activeIndex });
-      this.emit({ type: 'config_changed', config: this.getActiveConfig() });
-    }
+    this.emitIfActiveChanged(prevActiveIndex, prevActivePhoto);
     this.emit({ type: 'render_needed' });
   }
 
@@ -256,7 +278,17 @@ class Store {
   }
 
   public updateExportSettings(partial: Partial<ExportSettings>) {
-    Object.assign(this.exportSettings, partial);
+    const next = { ...partial };
+    if (next.quality !== undefined) {
+      const n = Number(next.quality);
+      next.quality = Number.isFinite(n)
+        ? Math.max(0, Math.min(100, Math.round(n)))
+        : this.exportSettings.quality;
+    }
+    if (next.format !== undefined && !['jpeg', 'png', 'webp'].includes(next.format)) {
+      delete next.format;
+    }
+    Object.assign(this.exportSettings, next);
     this.persistExportSettings();
     this.emit({ type: 'export_settings_changed', settings: this.exportSettings });
   }
@@ -278,7 +310,14 @@ class Store {
       const savedExport = localStorage.getItem(EXPORT_STORAGE_KEY);
       if (savedExport) {
         const parsed = JSON.parse(savedExport);
-        this.exportSettings = { ...this.exportSettings, ...parsed };
+        const merged = { ...this.exportSettings, ...parsed };
+        const q = Number(merged.quality);
+        merged.quality = Number.isFinite(q) ? Math.max(0, Math.min(100, Math.round(q))) : 100;
+        if (!['jpeg', 'png', 'webp'].includes(merged.format)) merged.format = 'jpeg';
+        if (typeof merged.filenameTemplate !== 'string' || !merged.filenameTemplate.trim()) {
+          merged.filenameTemplate = DEFAULT_FILENAME_TEMPLATE;
+        }
+        this.exportSettings = merged;
       }
     } catch {
       // keep defaults

@@ -52,9 +52,26 @@ function isOptionRelevant(el: HTMLElement, template: FrameTemplateId): boolean {
 
 export class SettingsController {
   private showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  private confirmFn?: (options: {
+    title: string;
+    message: string;
+    okText?: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  }) => void;
 
-  constructor(showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void) {
+  constructor(
+    showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void,
+    confirmFn?: (options: {
+      title: string;
+      message: string;
+      okText?: string;
+      danger?: boolean;
+      onConfirm: () => void;
+    }) => void
+  ) {
     this.showToastFn = showToastFn;
+    this.confirmFn = confirmFn;
     this.bindEvents();
     this.syncUI();
     this.syncExportSettingsUI();
@@ -75,7 +92,9 @@ export class SettingsController {
     const activeTemplate = resolveTemplateId(config.template);
     const templateCards = Array.from(document.querySelectorAll<HTMLElement>('.template-card'));
     templateCards.forEach((card) => {
-      card.classList.toggle('active', card.dataset.template === activeTemplate);
+      const active = card.dataset.template === activeTemplate;
+      card.classList.toggle('active', active);
+      card.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
     // 2. Background style buttons
@@ -83,6 +102,7 @@ export class SettingsController {
     bgBtns.forEach((btn) => {
       const active = btn.dataset.bg === config.backgroundType;
       btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
     // Frosted blur slider row
@@ -130,6 +150,7 @@ export class SettingsController {
     this.setCheckboxValue('cfg-show-dx-barcode', config.showDxBarcode);
     this.setCheckboxValue('cfg-show-neighbor-frames', config.showNeighborFrames);
     this.setCheckboxValue('cfg-show-light-leak', config.showLightLeak);
+    this.setCheckboxValue('cfg-show-date-stamp', config.showDateStamp);
     this.setCheckboxValue('cfg-show-af-brackets', config.showAfBrackets ?? false);
     this.setCheckboxValue('cfg-show-viewfinder-grid', config.showViewfinderGrid ?? false);
     this.setCheckboxValue('cfg-show-exposure-meter', config.showExposureMeter ?? true);
@@ -158,7 +179,9 @@ export class SettingsController {
     // Per-photo override checkbox
     const chkOverride = document.getElementById('cfg-per-photo-override') as HTMLInputElement | null;
     if (chkOverride) {
-      chkOverride.checked = store.perPhotoOverrideEnabled;
+      const hasOverride = !!store.getActivePhoto()?.configOverride;
+      chkOverride.checked = hasOverride;
+      chkOverride.disabled = !store.getActivePhoto();
     }
 
     this.updateValueBadges();
@@ -178,9 +201,13 @@ export class SettingsController {
     const expNameInput = document.getElementById('export-filename-template') as HTMLInputElement | null;
 
     if (expQualitySlider) expQualitySlider.value = String(exp.quality);
-    if (expQualityNum) expQualityNum.value = String(exp.quality);
+    if (expQualityNum && expQualityNum !== document.activeElement) {
+      expQualityNum.value = String(exp.quality);
+    }
     if (expFormatSelect) expFormatSelect.value = exp.format;
-    if (expNameInput) expNameInput.value = exp.filenameTemplate;
+    if (expNameInput && expNameInput !== document.activeElement) {
+      expNameInput.value = exp.filenameTemplate;
+    }
     this.refreshRangeFills();
   }
 
@@ -265,26 +292,27 @@ export class SettingsController {
               },
             ],
           });
-          if (selected && typeof selected === 'string') {
-            const rawDataUrl = await invoke<string>('load_full_photo', { path: selected });
-            const dataUrl = await this.downscaleLogoDataUrl(rawDataUrl);
-            store.updateActiveConfig({
-              selectedLogo: 'custom',
-              customLogoDataUrl: dataUrl,
-            });
-            this.showToastFn(t('自定义印章 / Logo 已加载'), 'success');
-            return;
-          } else if (selected === null) {
-            return;
-          }
+          if (!selected || typeof selected !== 'string') return; // cancelled / closed
+          // Read the asset bytes verbatim so SVG logos stay vector and PNG/WebP
+          // transparency is not lost to a photo re-encode.
+          const rawDataUrl = await invoke<string>('read_image_file_data_url', { path: selected });
+          const dataUrl = await this.downscaleLogoDataUrl(rawDataUrl);
+          store.updateActiveConfig({
+            selectedLogo: 'custom',
+            customLogoDataUrl: dataUrl,
+          });
+          this.showToastFn(t('自定义印章 / Logo 已加载'), 'success');
         } catch (err) {
-          console.warn('Tauri open logo failed:', err);
+          console.warn('Tauri logo load failed:', err);
+          this.showToastFn(`${t('加载自定义 Logo 失败')}: ${err}`, 'error');
         }
+        return;
       }
       inputCustomLogoFile?.click();
     });
     inputCustomLogoFile?.addEventListener('change', () => {
       const file = inputCustomLogoFile.files?.[0];
+      inputCustomLogoFile.value = '';
       if (!file) return;
       const reader = new FileReader();
       reader.onload = async () => {
@@ -312,21 +340,33 @@ export class SettingsController {
     // Per-photo override checkbox
     document.getElementById('cfg-per-photo-override')?.addEventListener('change', (e) => {
       const on = (e.target as HTMLInputElement).checked;
-      const photo = store.getActivePhoto();
-      if (on && photo && !photo.configOverride) {
-        photo.configOverride = { ...store.globalConfig };
+      if (!store.getActivePhoto()) {
+        (e.target as HTMLInputElement).checked = false;
+        return;
       }
-      // Route through the store: writing perPhotoOverrideEnabled directly skips
-      // photos_changed, so the list badge and session persistence never see it.
+      // Route through the store: it seeds/drops the photo override and emits
+      // photos_changed so the strip badge and settings panel stay in sync.
       store.setPerPhotoOverrideEnabled(on);
-      this.syncUI();
       this.showToastFn(on ? t('已启用仅对当前照片微调') : t('已切换回全局统一配置'), 'info');
     });
 
     // Reset All Settings
     document.getElementById('btn-reset-all')?.addEventListener('click', () => {
-      store.resetActiveConfigToDefault();
-      this.showToastFn(t('已重置所有参数为默认配置'), 'success');
+      const reset = () => {
+        store.resetActiveConfigToDefault();
+        this.showToastFn(t('已重置所有参数为默认配置'), 'success');
+      };
+      if (this.confirmFn) {
+        this.confirmFn({
+          title: '重置全部参数',
+          message: '确定要将当前全部参数重置为默认配置吗？',
+          okText: '重置',
+          danger: true,
+          onConfirm: reset,
+        });
+      } else {
+        reset();
+      }
     });
 
     // Single-field reset buttons
@@ -434,8 +474,23 @@ export class SettingsController {
         store.updateExportSettings({ quality: Number(expQualitySlider.value) });
       });
       expQualityNum.addEventListener('input', () => {
-        expQualitySlider.value = expQualityNum.value;
-        store.updateExportSettings({ quality: Number(expQualityNum.value) });
+        const raw = expQualityNum.value.trim();
+        if (raw === '') return; // let the user clear the field before typing
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return;
+        const q = Math.max(0, Math.min(100, Math.round(n)));
+        expQualitySlider.value = String(q);
+        store.updateExportSettings({ quality: q });
+      });
+      expQualityNum.addEventListener('change', () => {
+        const raw = expQualityNum.value.trim();
+        const n = raw === '' ? NaN : Number(raw);
+        const q = Number.isFinite(n)
+          ? Math.max(0, Math.min(100, Math.round(n)))
+          : store.exportSettings.quality;
+        expQualityNum.value = String(q);
+        expQualitySlider.value = String(q);
+        store.updateExportSettings({ quality: q });
       });
     }
 
@@ -444,7 +499,7 @@ export class SettingsController {
     });
 
     expNameInput?.addEventListener('input', () => {
-      store.updateExportSettings({ filenameTemplate: expNameInput.value.trim() });
+      store.updateExportSettings({ filenameTemplate: expNameInput.value });
     });
   }
 

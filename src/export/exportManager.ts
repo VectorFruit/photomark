@@ -221,7 +221,10 @@ export class ExportManager {
           },
         });
       } else {
-        this.showToastFn(`${t('部分照片导出失败')}: ${successCount} 成功, ${failures.length} 失败`, 'error');
+        this.showToastFn(
+          t('部分照片导出失败: {ok} 成功, {fail} 失败', { ok: successCount, fail: failures.length }),
+          'error'
+        );
       }
     } catch (err) {
       this.showToastFn(`${t('批量导出失败: ')}${err}`, 'error');
@@ -312,7 +315,10 @@ export class ExportManager {
       if (failures.length === 0) {
         this.showToastFn(`${t('批量导出完成: ')}${ok} / ${photos.length} ${t('张')}`, 'success');
       } else {
-        this.showToastFn(`${t('部分照片导出失败')}: ${ok} 成功, ${failures.length} 失败`, 'error');
+        this.showToastFn(
+          t('部分照片导出失败: {ok} 成功, {fail} 失败', { ok, fail: failures.length }),
+          'error'
+        );
       }
     } catch (err) {
       this.showToastFn(`${t('批量导出失败: ')}${err}`, 'error');
@@ -444,7 +450,7 @@ export class ExportManager {
   }
 
   public buildOutputName(item: PhotoItem, index: number): string {
-    const template = store.exportSettings.filenameTemplate || '{filename}_framed';
+    const template = (store.exportSettings.filenameTemplate || '').trim() || '{filename}_framed';
     const baseName = item.filename.replace(/\.[^/.]+$/, '');
     const ext = store.exportSettings.format === 'jpeg' ? 'jpg' : store.exportSettings.format;
 

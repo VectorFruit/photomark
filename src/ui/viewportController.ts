@@ -47,6 +47,8 @@ export class ViewportController {
   private sharpFailed: Set<string> = new Set();
   private sharpDisabled = false;
   private slowSharpRenders = 0;
+  /** Photo object currently shown; reordering doesn't change it, selection does. */
+  private activePhotoRef: PhotoItem | null = null;
 
   private renderTimer: any = null;
   /**
@@ -84,6 +86,18 @@ export class ViewportController {
     this.onError = onError ?? (() => {});
 
     this.bindEvents();
+    // Switching photos is a fresh view: cancel hold-to-compare and return to
+    // fit instead of carrying the previous photo's zoom/pan onto the next one.
+    store.subscribe((e) => {
+      if (e.type !== 'active_index_changed') return;
+      const photo = store.getActivePhoto();
+      // A drag-reorder can shift the active index while keeping the same
+      // photo selected; that should not throw away the user's zoom.
+      if (photo === this.activePhotoRef) return;
+      this.activePhotoRef = photo;
+      this.stopComparing();
+      this.resetViewState();
+    });
     window.addEventListener('resize', () => this.applyPreviewFit());
     // The fit box resizes whenever a panel slides in or out (inspector, focus
     // mode); observing it keeps the preview fitted through those transitions,
@@ -107,7 +121,7 @@ export class ViewportController {
       if (e.ctrlKey || e.metaKey) {
         const delta = e.deltaY < 0 ? 0.1 : -0.1;
         this.zoomStep(delta);
-      } else {
+      } else if (this.currentZoom > 1.01) {
         this.panX -= e.deltaX;
         this.panY -= e.deltaY;
         this.applyTransform();
@@ -117,6 +131,9 @@ export class ViewportController {
     // Drag to pan
     this.viewportEl?.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target === this.compareBtn) return;
+      if (this.currentZoom <= 1.01) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea, label')) return;
       this.isPanning = true;
       this.panStartX = e.clientX - this.panX;
       this.panStartY = e.clientY - this.panY;
@@ -136,9 +153,31 @@ export class ViewportController {
       this.viewportEl?.classList.remove('is-panning');
     });
 
+    // Releasing the mouse outside the window (alt-tab, OS dialog) can swallow
+    // mouseup; clear the drag/compare state on blur so it never stays stuck.
+    window.addEventListener('blur', () => {
+      if (this.isPanning) {
+        this.isPanning = false;
+        this.viewportEl?.classList.remove('is-panning');
+      }
+      if (this.isComparing) this.stopComparing();
+    });
+
     // Compare button
     if (this.compareBtn) {
       this.compareBtn.addEventListener('mousedown', () => void this.startComparing());
+      this.compareBtn.addEventListener('keydown', (e) => {
+        if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+          e.preventDefault();
+          void this.startComparing();
+        }
+      });
+      this.compareBtn.addEventListener('keyup', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          this.stopComparing();
+        }
+      });
       window.addEventListener('mouseup', () => {
         if (this.isComparing) this.stopComparing();
       });
@@ -162,6 +201,14 @@ export class ViewportController {
     }
   }
 
+  private resetViewState() {
+    this.currentZoom = 1.0;
+    this.panX = 0;
+    this.panY = 0;
+    if (this.zoomLevelEl) this.zoomLevelEl.textContent = '100%';
+    this.applyTransform();
+  }
+
   public resetZoomAndPan() {
     this.panX = 0;
     this.panY = 0;
@@ -170,7 +217,33 @@ export class ViewportController {
   }
 
   public applyTransform() {
+    if (this.currentZoom <= 1.01) {
+      this.panX = 0;
+      this.panY = 0;
+    } else {
+      this.clampPan();
+    }
+    this.viewportEl?.classList.toggle('is-zoomed', this.currentZoom > 1.01);
     this.canvasContainer.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.currentZoom})`;
+  }
+
+  /**
+   * Keep a zoomed photo inside sensible bounds. Without this a single drag or
+   * wheel tick at fit zoom could push the photo completely off the stage.
+   */
+  private clampPan() {
+    const box = this.fitEl;
+    const cw = this.previewCanvas.clientWidth;
+    const ch = this.previewCanvas.clientHeight;
+    if (!box || !cw || !ch || this.currentZoom <= 1.01) {
+      this.panX = 0;
+      this.panY = 0;
+      return;
+    }
+    const maxX = Math.max(0, (cw * this.currentZoom - box.clientWidth) / 2);
+    const maxY = Math.max(0, (ch * this.currentZoom - box.clientHeight) / 2);
+    this.panX = Math.max(-maxX, Math.min(maxX, this.panX));
+    this.panY = Math.max(-maxY, Math.min(maxY, this.panY));
   }
 
   public applyPreviewFit() {
@@ -189,6 +262,7 @@ export class ViewportController {
     canvas.style.maxHeight = '';
     canvas.style.width = `${Math.max(1, Math.floor(canvas.width * scale))}px`;
     canvas.style.height = `${Math.max(1, Math.floor(canvas.height * scale))}px`;
+    this.applyTransform();
   }
 
   public triggerRender() {
@@ -218,15 +292,17 @@ export class ViewportController {
   }
 
   private decodeImage(src: string, timeoutMs: number, crossOrigin = false): Promise<HTMLImageElement | null> {
+    if (!src) return Promise.resolve(null);
     return new Promise((res) => {
       const img = new Image();
       let settled = false;
+      let timer: any = null;
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
+        if (timer !== null) clearTimeout(timer);
         res(ok ? img : null);
       };
-      img.onload = () => finish(true);
       img.onload = () => {
         // Decode off the main thread where the engine supports it: a 50 MP
         // original otherwise blocks the first drawImage for hundreds of ms.
@@ -241,7 +317,7 @@ export class ViewportController {
         }
       };
       img.onerror = () => finish(false);
-      setTimeout(() => finish(false), timeoutMs);
+      timer = setTimeout(() => finish(false), timeoutMs);
       // Asset-protocol files are cross-origin: without CORS the canvas they are
       // drawn into is tainted and the renderer's pixel probes throw.
       if (crossOrigin) img.crossOrigin = 'anonymous';
@@ -411,6 +487,7 @@ export class ViewportController {
       const loaded = await this.loadPreviewImage(photo);
       if (token !== this.renderToken) return;
       if (!loaded) {
+        this.clear();
         this.onError(t('无法解码图片'));
         return;
       }

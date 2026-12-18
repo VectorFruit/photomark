@@ -18,6 +18,10 @@ export class ImportManager {
   private fileInputEl: HTMLInputElement | null;
   private dropOverlayEl: HTMLElement | null;
   private showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  private systemFontsOptgroup: HTMLOptGroupElement | null = null;
+  /** Owns the shared progress modal so an older restore/import cannot hide a newer task's modal. */
+  private progressToken = 0;
+  private progressActive = false;
 
   constructor(showToastFn: (msg: string, type?: 'success' | 'error' | 'info') => void) {
     this.showToastFn = showToastFn;
@@ -49,7 +53,11 @@ export class ImportManager {
     if (isTauri()) {
       void listen<ParseProgressEvent>('parse-progress', (event) => {
         const { current, total, filename, percent } = event.payload;
-        this.showProgressModal(t('正在解析照片 EXIF...'), `(${current}/${total}) ${filename}`, percent);
+        this.updateProgressModal(
+          t('正在解析照片 EXIF...'),
+          `(${current}/${total}) ${filename}`,
+          percent
+        );
       });
 
       // Files the Rust side could not parse are reported per batch; without
@@ -115,16 +123,17 @@ export class ImportManager {
         } else if (typeof selected === 'string') {
           await this.importPaths([selected]);
           return;
-        } else if (selected === null) {
-          // User closed or cancelled the dialog
-          return;
         }
+        // User closed or cancelled the dialog (null / empty selection).
+        return;
       } catch (err) {
-        console.warn('Tauri open dialog error, trying fallback:', err);
+        console.warn('Tauri open dialog error:', err);
+        this.showToastFn(`${t('无法打开文件选择器')}: ${err}`, 'error');
+        return;
       }
     }
 
-    // Browser mode or fallback
+    // Browser mode
     this.fileInputEl?.click();
   }
 
@@ -177,8 +186,12 @@ export class ImportManager {
   }
 
   public async importPaths(paths: string[]) {
+    const token = this.beginProgress(
+      t('准备解析照片...'),
+      t('正在读取文件列表...'),
+      5
+    );
     try {
-      this.showProgressModal(t('准备解析照片...'), t('正在读取文件列表...'), 5);
       const newItems: PhotoItem[] = await invoke('load_photos', { paths });
 
       const { added, skipped } = store.addPhotos(newItems);
@@ -193,7 +206,7 @@ export class ImportManager {
     } catch (err) {
       this.showToastFn(`${t('解析失败: ')}${err}`, 'error');
     } finally {
-      this.hideProgressModal();
+      this.hideProgressModal(token);
     }
   }
 
@@ -207,18 +220,29 @@ export class ImportManager {
       return;
     }
 
-    this.showProgressModal(t('正在解析照片 EXIF...'), `${t('共 ')}${imageFiles.length}${t('张照片')}`, 10);
+    const token = this.beginProgress(
+      t('正在解析照片 EXIF...'),
+      `${t('共 ')}${imageFiles.length}${t('张照片')}`,
+      10
+    );
     const newItems: PhotoItem[] = [];
-    let failed = 0;
+    const failedNames: string[] = [];
 
     for (let i = 0; i < imageFiles.length; i++) {
       const file = imageFiles[i];
       try {
         const exif = await this.parseExifInBrowser(file);
-        const thumb = await this.makeThumbnail(file);
+        const { dataUrl: thumb, width, height } = await this.makeThumbnail(file);
+        // Dimensions come from the decoded image in the browser, where EXIF
+        // pixel-size tags are not always present. HUD / filename variables use them.
+        exif.width = width;
+        exif.height = height;
+        // Include size/mtime in the synthetic path: two files from different
+        // folders can share a name, and the preview/ambient caches key on path.
+        const id = `browser_${file.name}_${file.size}_${file.lastModified}`;
         newItems.push({
-          id: `browser_${file.name}_${file.size}_${file.lastModified}`,
-          path: `browser://${file.name}`,
+          id,
+          path: `browser://${id}`,
           filename: file.name,
           size_bytes: file.size,
           exif,
@@ -226,12 +250,12 @@ export class ImportManager {
           sourceFile: file,
         });
       } catch (err) {
-        failed++;
+        failedNames.push(file.name);
         console.warn('Browser parse error:', file.name, err);
       }
     }
 
-    this.hideProgressModal();
+    this.hideProgressModal(token);
     const { added, skipped } = store.addPhotos(newItems);
     if (added > 0) {
       this.showToastFn(`${t('成功导入 ')}${added} ${t('张照片')}`, 'success');
@@ -239,10 +263,12 @@ export class ImportManager {
     if (skipped > 0) {
       this.showToastFn(`${t('已跳过 ')}${skipped}${t(' 张重复照片')}`, 'info');
     }
-    // When nothing succeeded there would otherwise be zero feedback for the
-    // dropped files (the two branches above can both be silent).
-    if (added === 0 && skipped === 0 && failed > 0) {
-      this.showToastFn(`${t('导入失败: ')}${failed}${t(' 张照片无法解析')}`, 'error');
+    // Report unreadable files with their names, matching the Tauri parse-failed
+    // toast instead of only showing a count when nothing at all succeeded.
+    if (failedNames.length > 0) {
+      const shown = failedNames.slice(0, 5).join(', ');
+      const more = failedNames.length > 5 ? ` …(+${failedNames.length - 5})` : '';
+      this.showToastFn(`${t('部分文件解析失败')} (${failedNames.length}): ${shown}${more}`, 'error');
     }
   }
 
@@ -267,14 +293,19 @@ export class ImportManager {
     if (lens) exif.lens_model = String(lens).trim();
 
     const fNumber = this.exifToNumber(getTag(['FNumber'], 33437));
-    if (fNumber !== undefined) exif.f_number = `f/${fNumber.toFixed(1)}`.replace('.0', '');
+    if (fNumber !== undefined && fNumber > 0) {
+      exif.f_number = `f/${fNumber.toFixed(1)}`.replace('.0', '');
+    }
 
     const exposure = this.exifToNumber(getTag(['ExposureTime'], 33434));
     if (exposure !== undefined && exposure > 0) {
-      exif.exposure_time = exposure >= 1 ? `${exposure.toFixed(1)}s` : `1/${Math.round(1 / exposure)}s`;
+      exif.exposure_time =
+        exposure >= 1
+          ? `${exposure.toFixed(1)}s`.replace('.0s', 's')
+          : `1/${Math.round(1 / exposure)}s`;
     }
 
-    const iso = this.exifToNumber(getTag(['ISO', 'PhotographicSensitivity'], 34855));
+    const iso = this.exifToNumber(getTag(['ISO', 'PhotographicSensitivity', 'ISOSpeed'], 34855));
     if (iso !== undefined) exif.iso = `ISO ${iso}`;
 
     // Bit 0 of the Flash tag says whether the flash fired. exifr hands the tag
@@ -285,7 +316,11 @@ export class ImportManager {
     else if (typeof flash === 'string') exif.flash_fired = /^flash fired/i.test(flash);
 
     const focal = this.exifToNumber(getTag(['FocalLength'], 37386));
-    if (focal !== undefined) exif.focal_length = `${focal.toFixed(0)}mm`;
+    if (focal !== undefined && focal > 0) {
+      // Match the Rust / CLI formatting: whole stops as 35mm, others 16.5mm.
+      const whole = Math.abs(focal - Math.trunc(focal)) < 0.05;
+      exif.focal_length = `${(whole ? focal.toFixed(0) : focal.toFixed(1))}mm`;
+    }
 
     const focal35 = this.exifToNumber(getTag(['FocalLengthIn35mmFormat', 'FocalLengthIn35mmFilm'], 41989));
     if (focal35 !== undefined) exif.focal_length_35mm = `${focal35.toFixed(0)}mm`;
@@ -295,13 +330,16 @@ export class ImportManager {
 
     const expBias = this.exifToNumber(getTag(['ExposureBiasValue'], 37380));
     if (expBias !== undefined) {
-      if (Math.abs(expBias) < 0.05) {
+      if (Math.abs(expBias) <= 0.01) {
         exif.exposure_bias = '0 EV';
       } else {
         const sign = expBias > 0 ? '+' : '';
         exif.exposure_bias = `${sign}${expBias.toFixed(1)} EV`;
       }
     }
+
+    const orientation = this.exifToNumber(getTag(['Orientation'], 274));
+    if (orientation !== undefined) exif.orientation = orientation;
 
     return exif;
   }
@@ -316,7 +354,9 @@ export class ImportManager {
     return undefined;
   }
 
-  private async makeThumbnail(file: File): Promise<string> {
+  private async makeThumbnail(
+    file: File
+  ): Promise<{ dataUrl: string; width: number; height: number }> {
     const url = URL.createObjectURL(file);
     const img = new Image();
     try {
@@ -342,7 +382,11 @@ export class ImportManager {
       c.width = w;
       c.height = h;
       c.getContext('2d')?.drawImage(img, 0, 0, w, h);
-      return c.toDataURL('image/jpeg', 0.82);
+      return {
+        dataUrl: c.toDataURL('image/jpeg', 0.82),
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+      };
     } finally {
       // Revoke on every path (success, decode error, timeout) — the error path
       // used to leak the blob URL.
@@ -374,8 +418,12 @@ export class ImportManager {
     const paths = saved?.paths;
     if (!Array.isArray(paths) || paths.length === 0) return;
 
+    const token = this.beginProgress(
+      t('正在恢复上次会话...'),
+      `${t('共 ')}${paths.length}${t('张照片')}`,
+      5
+    );
     try {
-      this.showProgressModal(t('正在恢复上次会话...'), `${t('共 ')}${paths.length}${t('张照片')}`, 5);
       const items: PhotoItem[] = await invoke('load_photos', { paths });
       // The restore is fire-and-forget and the invoke can take seconds on large
       // folders; if the user dropped files in the meantime, replacing the list
@@ -397,7 +445,7 @@ export class ImportManager {
     } catch {
       // best-effort
     } finally {
-      this.hideProgressModal();
+      this.hideProgressModal(token);
     }
   }
 
@@ -411,6 +459,7 @@ export class ImportManager {
       const bundled = new Set(['Noto Sans SC', 'Noto Serif SC', 'Brass Mono', 'DSEG7 Classic']);
       const optgroup = document.createElement('optgroup');
       optgroup.label = t('系统字体');
+      this.systemFontsOptgroup = optgroup;
 
       for (const f of families) {
         if (bundled.has(f)) continue;
@@ -426,21 +475,45 @@ export class ImportManager {
     }
   }
 
-  private showProgressModal(title: string, status: string, percent: number) {
+  /** Re-apply the translated label of the dynamically built system-font group. */
+  public refreshLanguage() {
+    if (this.systemFontsOptgroup) {
+      this.systemFontsOptgroup.label = t('系统字体');
+    }
+  }
+
+  private beginProgress(title: string, status: string, percent: number): number {
+    const token = ++this.progressToken;
+    this.progressActive = true;
+    this.renderProgressModal(title, status, percent);
+    return token;
+  }
+
+  private updateProgressModal(title: string, status: string, percent: number) {
+    if (!this.progressActive) return;
+    this.renderProgressModal(title, status, percent);
+  }
+
+  private renderProgressModal(title: string, status: string, percent: number) {
     const modal = document.getElementById('progress-modal');
     const titleEl = document.getElementById('progress-title');
     const statusEl = document.getElementById('progress-status');
     const percentEl = document.getElementById('progress-percent');
     const fillEl = document.getElementById('progress-fill');
+    const cancelBtn = document.getElementById('btn-progress-cancel');
 
     if (modal) modal.hidden = false;
+    // Import/restore cannot be interrupted, so don't offer a dead cancel button.
+    if (cancelBtn) cancelBtn.hidden = true;
     if (titleEl) titleEl.textContent = title;
     if (statusEl) statusEl.textContent = status;
     if (percentEl) percentEl.textContent = `${percent}%`;
     if (fillEl) fillEl.style.width = `${percent}%`;
   }
 
-  private hideProgressModal() {
+  private hideProgressModal(token?: number) {
+    if (token !== undefined && token !== this.progressToken) return;
+    this.progressActive = false;
     const modal = document.getElementById('progress-modal');
     if (modal) modal.hidden = true;
   }

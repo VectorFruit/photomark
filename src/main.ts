@@ -10,6 +10,18 @@ import { ExportManager } from './export/exportManager';
 import { LayoutController } from './ui/layoutController';
 import { ExifHud } from './ui/exifHud';
 import { hydrateIcons } from './ui/icons';
+import { isTauri } from './types';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+
+/** Keep the native Tauri window title in step with the language switch. */
+async function syncNativeWindowTitle() {
+  if (!isTauri()) return;
+  try {
+    await getCurrentWindow().setTitle(document.title);
+  } catch {
+    // title sync is best-effort; never break the language switch
+  }
+}
 
 // Toast Notification
 let toastTimer: any = null;
@@ -21,11 +33,14 @@ export function showToast(
   action?: { label: string; onClick: () => void }
 ) {
   if (!toastEl) return;
-  toastEl.textContent = t(msg);
+  // Callers pass already-translated text plus runtime values (file paths,
+  // filenames, errors). Re-translating the whole string would rewrite Chinese
+  // characters inside those paths on the English UI.
+  toastEl.textContent = msg;
   if (action) {
     const btn = document.createElement('button');
     btn.className = 'toast-action';
-    btn.textContent = t(action.label);
+    btn.textContent = action.label;
     btn.addEventListener('click', () => {
       action.onClick();
       toastEl.hidden = true;
@@ -42,6 +57,7 @@ export function showToast(
 
 // Confirmation Modal
 let confirmAction: (() => void) | null = null;
+let confirmReturnFocus: HTMLElement | null = null;
 const confirmModalEl = document.getElementById('confirm-modal') as HTMLDivElement;
 const confirmTitleEl = document.getElementById('confirm-title') as HTMLDivElement;
 const confirmMessageEl = document.getElementById('confirm-message') as HTMLParagraphElement;
@@ -61,12 +77,19 @@ export function openConfirm(options: {
   confirmOkBtn.textContent = options.okText ? t(options.okText) : t('确认');
   confirmOkBtn.className = options.danger ? 'btn btn-danger' : 'btn btn-primary';
   confirmAction = options.onConfirm;
+  confirmReturnFocus = document.activeElement as HTMLElement | null;
   confirmModalEl.hidden = false;
+  // Safe default for destructive dialogs: focus Cancel.
+  confirmCancelBtn?.focus();
 }
 
 export function closeConfirm() {
   if (confirmModalEl) confirmModalEl.hidden = true;
   confirmAction = null;
+  if (confirmReturnFocus && document.contains(confirmReturnFocus)) {
+    confirmReturnFocus.focus();
+  }
+  confirmReturnFocus = null;
 }
 
 // Clear All Photos Button
@@ -80,7 +103,7 @@ function bindClearAll() {
       danger: true,
       onConfirm: () => {
         store.clearPhotos();
-        showToast('已清空照片列表', 'info');
+        showToast(t('已清空照片列表'), 'info');
       },
     });
   });
@@ -90,6 +113,16 @@ function bindClearAll() {
     closeConfirm();
   });
   confirmCancelBtn?.addEventListener('click', closeConfirm);
+  confirmModalEl?.addEventListener('click', (e) => {
+    if (e.target === confirmModalEl) closeConfirm();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (!confirmModalEl || confirmModalEl.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeConfirm();
+    }
+  });
 }
 
 // Language Switch
@@ -137,13 +170,18 @@ function init() {
   const photoListCtrl = new PhotoListController();
   const hud = new ExifHud();
   const layout = new LayoutController();
-  new SettingsController(showToast);
+  const settingsCtrl = new SettingsController(showToast, openConfirm);
   const exportManager = new ExportManager(showToast);
-  new ImportManager(showToast);
+  const importManager = new ImportManager(showToast);
 
   bindLanguage(() => {
     hud.update();
     layout.refresh();
+    photoListCtrl.render();
+    settingsCtrl.syncUI();
+    settingsCtrl.syncExportSettingsUI();
+    importManager.refreshLanguage();
+    void syncNativeWindowTitle();
   });
 
   new ShortcutsController({
@@ -173,6 +211,8 @@ function init() {
       if (photo && photo.thumbnail_data_url) {
         const img = getCachedThumbImage(photo.path, photo.thumbnail_data_url);
         ambientCtrl.updatePhotoDominantColor(img, photo.path);
+      } else {
+        ambientCtrl.clearPhoto();
       }
     }
   });

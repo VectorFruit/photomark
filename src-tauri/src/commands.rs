@@ -234,6 +234,41 @@ pub async fn load_full_photo(path: String, orientation: Option<u32>) -> Result<S
         .map_err(|e| format!("load_full_photo task failed: {}", e))?
 }
 
+/// Read an image file verbatim as a base64 data URL for small UI assets such as
+/// custom logo/stamp uploads. The photo loader decodes and re-encodes through
+/// the image crate, which cannot handle SVG and needlessly recompresses PNG/WebP
+/// logos; this path preserves the original bytes (and SVG stays vector).
+#[tauri::command]
+pub async fn read_image_file_data_url(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let p = Path::new(&path);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            _ => return Err(format!("Unsupported image format: .{}", ext)),
+        };
+        let metadata = std::fs::metadata(p).map_err(|e| format!("Unable to read file: {}", e))?;
+        if !metadata.is_file() {
+            return Err("Not a file".to_string());
+        }
+        const MAX_ASSET_BYTES: u64 = 20 * 1024 * 1024;
+        if metadata.len() > MAX_ASSET_BYTES {
+            return Err("Image file is too large (max 20 MB)".to_string());
+        }
+        let bytes = std::fs::read(p).map_err(|e| format!("Unable to read file: {}", e))?;
+        Ok(format!("data:{};base64,{}", mime, BASE64.encode(bytes)))
+    })
+    .await
+    .map_err(|e| format!("read_image_file_data_url task failed: {}", e))?
+}
+
 /// Enumerate installed system font family names (sorted, cached per process).
 #[tauri::command]
 pub async fn list_system_fonts() -> Result<Vec<String>, String> {

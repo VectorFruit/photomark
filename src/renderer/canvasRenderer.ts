@@ -782,7 +782,8 @@ function renderBottomBar(
 
   // Draw Logo if available
   if (logoImg) {
-    const logoHeight = Math.round(barHeight * 0.38);
+    const logoScale = config.logoSizeScale ?? 1.0;
+    const logoHeight = Math.round(barHeight * 0.38 * logoScale);
     const logoWidth = Math.round((logoImg.width / logoImg.height) * logoHeight);
     const logoX = currentRightX - logoWidth;
     const logoY = midY - logoHeight / 2;

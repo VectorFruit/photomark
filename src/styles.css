@@ -745,8 +745,12 @@ body.photo-light .ambient-orb-a {
   padding: calc(var(--topbar-h) + 2px) calc(var(--inspector-w) + var(--gap) * 2)
     calc(var(--filmstrip-h) + var(--gap) * 2) var(--gap);
   overflow: hidden;
-  cursor: grab;
+  cursor: default;
   transition: padding var(--dur-slow) var(--ease);
+}
+
+.viewport.is-zoomed {
+  cursor: grab;
 }
 
 .viewport.is-panning {
@@ -960,6 +964,11 @@ body.inspector-closed .hero {
 
 body.inspector-closed .drop-overlay {
   right: var(--gap);
+}
+
+body.focus-mode .drop-overlay {
+  right: var(--gap);
+  top: var(--gap);
 }
 
 .drop-overlay svg {

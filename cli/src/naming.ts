@@ -19,7 +19,7 @@ export function buildOutputName(
   template: string,
   format: OutputFormat
 ): string {
-  const tpl = template || '{filename}_framed';
+  const tpl = (template || '').trim() || '{filename}_framed';
   const baseName = item.filename.replace(/\.[^/.]+$/, '');
   const ext = format === 'jpeg' ? 'jpg' : format;
   const sanitize = (val: string) => val.replace(/[\\/:*?"<>|]/g, '_').trim();
